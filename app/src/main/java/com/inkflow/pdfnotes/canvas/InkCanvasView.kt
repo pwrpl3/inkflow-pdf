@@ -733,7 +733,7 @@ class InkCanvasView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
 
-        bgPaint.color = if (darkMode) 0xFF0E1014.toInt() else 0xFFECEEF2.toInt()
+        bgPaint.color = if (darkMode) 0xFF0E0F12.toInt() else 0xFFECEAE3.toInt()
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
 
         if (pageRects.isEmpty()) return

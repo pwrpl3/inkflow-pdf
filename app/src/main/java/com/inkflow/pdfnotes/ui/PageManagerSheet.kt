@@ -78,12 +78,13 @@ fun PageManagerOverlay(
 ) {
     var bookmarksOnly by remember { mutableStateOf(false) }
 
-    val bg = if (darkMode) Color(0xF80E1014) else Color(0xF8F3F4F7)
-    val cardBg = if (darkMode) Color(0xFF171A22) else Color.White
-    val borderColor = if (darkMode) Color(0x22FFFFFF) else Color(0x180F172A)
-    val textPrimary = if (darkMode) Color(0xFFF1F5F9) else Color(0xFF14171F)
-    val textMuted = if (darkMode) Color(0xFF8B95A7) else Color(0xFF647084)
-    val accent = Color(0xFF2563EB)
+    val palette = LocalInkFlowPalette.current
+    val bg = palette.background.copy(alpha = 0.97f)
+    val cardBg = palette.surface
+    val borderColor = palette.border
+    val textPrimary = palette.textPrimary
+    val textMuted = palette.textMuted
+    val accent = palette.accent
 
     val displayedIndices = remember(pages, bookmarksOnly) {
         pages.indices.filter { !bookmarksOnly || pages[it].bookmarked }

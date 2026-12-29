@@ -1,11 +1,26 @@
 package com.inkflow.pdfnotes.ui
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,7 +44,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.NoteAdd
-import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
@@ -37,18 +52,17 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -61,11 +75,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -77,12 +95,12 @@ import java.util.Date
 import java.util.Locale
 
 private val FOLDER_COLORS = listOf(
-    0xFF2563EB.toInt(),
-    0xFF059669.toInt(),
+    0xFF2F5CE0.toInt(),
+    0xFF2D8A68.toInt(),
     0xFFD97706.toInt(),
-    0xFFDC2626.toInt(),
-    0xFF0891B2.toInt(),
-    0xFF52525B.toInt()
+    0xFFD14B4B.toInt(),
+    0xFF1F8EA3.toInt(),
+    0xFF5D6270.toInt()
 )
 
 @Composable
@@ -107,15 +125,11 @@ fun LibraryScreen(
     onExportBackupZip: () -> Unit,
     onImportBackupZip: () -> Unit
 ) {
-    val bg = if (darkMode) Color(0xFF0E1014) else Color(0xFFF3F4F7)
-    val cardBg = if (darkMode) Color(0xFF171A22) else Color(0xFFFFFFFF)
-    val borderColor = if (darkMode) Color(0x1FFFFFFF) else Color(0x160F172A)
-    val textPrimary = if (darkMode) Color(0xFFF1F5F9) else Color(0xFF14171F)
-    val textMuted = if (darkMode) Color(0xFF8B95A7) else Color(0xFF647084)
-    val accent = Color(0xFF2563EB)
+    val palette = LocalInkFlowPalette.current
 
     var searchQuery by remember { mutableStateOf("") }
     var searchOpen by remember { mutableStateOf(false) }
+    var fabExpanded by remember { mutableStateOf(false) }
     var selectedFilter by remember { mutableStateOf("ALL") } // "ALL", "PINNED", or folderId
     var renameTarget by remember { mutableStateOf<DocumentMeta?>(null) }
     var renameDraft by remember { mutableStateOf("") }
@@ -137,85 +151,111 @@ fun LibraryScreen(
     }
 
     val activeFolderId = if (selectedFilter != "ALL" && selectedFilter != "PINNED") selectedFilter else null
+    val activeFilterTitle = when (selectedFilter) {
+        "ALL" -> "Library"
+        "PINNED" -> "Pinned"
+        else -> folders.firstOrNull { it.id == selectedFilter }?.name ?: "Library"
+    }
+
+    val fabRotation by animateFloatAsState(
+        targetValue = if (fabExpanded) 45f else 0f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
+        label = "fabRotate"
+    )
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(bg)
+            .background(palette.background)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            // Header
+            // Editorial Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "InkFlow Library",
-                        color = textPrimary,
-                        fontSize = 21.sp,
+                        text = activeFilterTitle,
+                        color = palette.textPrimary,
+                        fontSize = 26.sp,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.4).sp
+                        letterSpacing = (-0.7).sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${filteredDocs.size} ${if (filteredDocs.size == 1) "document" else "documents"}",
-                        color = textMuted,
-                        fontSize = 12.sp
+                        text = "${filteredDocs.size} ${if (filteredDocs.size == 1) "item" else "items"}",
+                        color = palette.textMuted,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = {
-                        searchOpen = !searchOpen
-                        if (!searchOpen) searchQuery = ""
-                    }) {
-                        Icon(
-                            if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
-                            contentDescription = "Search",
-                            tint = textPrimary
-                        )
-                    }
-                    IconButton(onClick = onExportBackupZip) {
-                        Icon(Icons.Rounded.Archive, contentDescription = "Backup Library (.zip)", tint = textPrimary)
-                    }
-                    IconButton(onClick = onImportBackupZip) {
-                        Icon(Icons.Rounded.Unarchive, contentDescription = "Restore Backup (.zip)", tint = textPrimary)
-                    }
-                    IconButton(onClick = onToggleDarkMode) {
-                        Icon(
-                            if (darkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                            contentDescription = "Toggle Theme",
-                            tint = textPrimary
-                        )
-                    }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(
-                            Icons.Rounded.Settings,
-                            contentDescription = "Settings",
-                            tint = textPrimary
-                        )
-                    }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    HeaderIconCircle(
+                        icon = if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
+                        contentDescription = "Search",
+                        active = searchOpen,
+                        onClick = {
+                            searchOpen = !searchOpen
+                            if (!searchOpen) searchQuery = ""
+                        }
+                    )
+                    HeaderIconCircle(
+                        icon = if (darkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                        contentDescription = "Toggle Theme",
+                        active = false,
+                        onClick = onToggleDarkMode
+                    )
+                    HeaderIconCircle(
+                        icon = Icons.Rounded.Settings,
+                        contentDescription = "Settings",
+                        active = false,
+                        onClick = onOpenSettings
+                    )
                 }
             }
 
-            // Search bar
-            if (searchOpen) {
+            // Spring-animated Search Bar
+            AnimatedVisibility(
+                visible = searchOpen,
+                enter = expandVertically(InkFlowMotion.snappySpring()) + fadeIn(tween(180)),
+                exit = shrinkVertically(InkFlowMotion.snappySpring()) + fadeOut(tween(140))
+            ) {
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search PDFs and notes...", fontSize = 13.sp) },
+                    placeholder = { Text("Search PDFs and notebooks…", fontSize = 13.5.sp, color = palette.textMuted) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = palette.textMuted, modifier = Modifier.size(17.dp))
+                            }
+                        }
+                    },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = palette.surface,
+                        unfocusedContainerColor = palette.surface,
+                        focusedBorderColor = palette.accent,
+                        unfocusedBorderColor = palette.border
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .padding(horizontal = 18.dp, vertical = 6.dp)
                 )
             }
 
@@ -224,57 +264,43 @@ fun LibraryScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .padding(horizontal = 18.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                FilterPill(
+                FilterChipPill(
                     label = "All",
                     selected = selectedFilter == "ALL",
                     dotColor = null,
-                    cardBg = cardBg,
-                    borderColor = borderColor,
-                    textPrimary = textPrimary,
-                    accent = accent,
                     onClick = { selectedFilter = "ALL" }
                 )
-                FilterPill(
+                FilterChipPill(
                     label = "Pinned",
                     selected = selectedFilter == "PINNED",
-                    dotColor = Color(0xFFD97706),
-                    cardBg = cardBg,
-                    borderColor = borderColor,
-                    textPrimary = textPrimary,
-                    accent = accent,
+                    dotColor = palette.warmAccent,
                     onClick = { selectedFilter = "PINNED" }
                 )
                 folders.forEach { folder ->
-                    FilterPill(
+                    FilterChipPill(
                         label = folder.name,
                         selected = selectedFilter == folder.id,
                         dotColor = Color(folder.colorArgb),
-                        cardBg = cardBg,
-                        borderColor = borderColor,
-                        textPrimary = textPrimary,
-                        accent = accent,
                         onClick = { selectedFilter = folder.id }
                     )
                 }
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = Color.Transparent,
+                Box(
                     modifier = Modifier
-                        .border(1.dp, borderColor, RoundedCornerShape(999.dp))
                         .clip(RoundedCornerShape(999.dp))
-                        .clickable { createFolderOpen = true }
+                        .border(1.dp, palette.borderStrong, RoundedCornerShape(999.dp))
+                        .bounceClick { createFolderOpen = true }
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, tint = textMuted, modifier = Modifier.size(14.dp))
-                        Text("Folder", color = textMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(14.dp))
+                        Text("New Folder", color = palette.textMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
@@ -283,53 +309,69 @@ fun LibraryScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(32.dp),
+                        .padding(horizontal = 36.dp, vertical = 48.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(
-                            Icons.Rounded.Description,
-                            contentDescription = null,
-                            tint = textMuted.copy(alpha = 0.5f),
-                            modifier = Modifier.size(52.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(68.dp)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(palette.surface)
+                                .border(1.dp, palette.border, RoundedCornerShape(22.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Rounded.Description,
+                                contentDescription = null,
+                                tint = palette.textMuted.copy(alpha = 0.65f),
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
+                        Text(
+                            text = if (searchQuery.isNotBlank()) "No matching files" else "Your desk is clear",
+                            color = palette.textPrimary,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.2).sp
                         )
                         Text(
-                            text = if (searchQuery.isNotBlank()) "No matching documents" else "No PDFs or Notes Here",
-                            color = textPrimary,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Import a PDF to annotate page by page, or start a fresh notebook. Everything auto-saves with live previews.",
-                            color = textMuted,
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp
+                            text = if (searchQuery.isNotBlank()) {
+                                "Try a different keyword or switch folder filters."
+                            } else {
+                                "Tap + to import a PDF, scan pages from photos, or start a new notebook."
+                            },
+                            color = palette.textMuted,
+                            fontSize = 13.5.sp,
+                            lineHeight = 20.sp,
+                            textAlign = TextAlign.Center
                         )
                     }
                 }
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 158.dp),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 104.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    columns = GridCells.Adaptive(minSize = 156.dp),
+                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 104.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(filteredDocs, key = { it.id }) { doc ->
-                        val folderName = folders.firstOrNull { it.id == doc.folderId }?.name
+                        val folder = folders.firstOrNull { it.id == doc.folderId }
                         DocumentPreviewCard(
+                            modifier = Modifier.animateItem(
+                                placementSpec = spring(
+                                    dampingRatio = 0.82f,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            ),
                             doc = doc,
-                            folderName = folderName,
+                            folder = folder,
                             thumbFile = thumbnailProvider(doc.id),
                             refreshKey = refreshKey,
-                            cardBg = cardBg,
-                            borderColor = borderColor,
-                            textPrimary = textPrimary,
-                            textMuted = textMuted,
-                            accent = accent,
                             onClick = { onOpenDocument(doc) },
                             onTogglePin = { onTogglePin(doc) },
                             onMoveToFolder = { moveTarget = doc },
@@ -344,38 +386,99 @@ fun LibraryScreen(
             }
         }
 
-        // Bottom-right floating actions
-        Row(
+        // Dimmed Scrim when Speed-Dial FAB is expanded
+        AnimatedVisibility(
+            visible = fabExpanded,
+            enter = fadeIn(tween(200)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = if (darkMode) 0.52f else 0.24f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { fabExpanded = false }
+            )
+        }
+
+        // Single Sleek Expandable Speed-Dial FAB
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(end = 20.dp, bottom = 20.dp)
         ) {
-            ExtendedFloatingActionButton(
-                onClick = { onCreateNote(activeFolderId) },
-                containerColor = cardBg,
-                contentColor = textPrimary,
-                shape = RoundedCornerShape(14.dp),
-                icon = { Icon(Icons.AutoMirrored.Rounded.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                text = { Text("Note", fontWeight = FontWeight.SemiBold, fontSize = 12.sp) }
-            )
-            ExtendedFloatingActionButton(
-                onClick = { onPhotoToPdf(activeFolderId) },
-                containerColor = Color(0xFF059669),
-                contentColor = Color.White,
-                shape = RoundedCornerShape(14.dp),
-                icon = { Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                text = { Text("Photo PDF", fontWeight = FontWeight.SemiBold, fontSize = 12.sp) }
-            )
-            ExtendedFloatingActionButton(
-                onClick = { onImportPdf(activeFolderId) },
-                containerColor = accent,
-                contentColor = Color.White,
-                shape = RoundedCornerShape(14.dp),
-                icon = { Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                text = { Text("PDF", fontWeight = FontWeight.SemiBold, fontSize = 12.sp) }
-            )
+            AnimatedVisibility(
+                visible = fabExpanded,
+                enter = fadeIn(tween(180)) +
+                    slideInVertically(InkFlowMotion.snappySpring()) { it / 2 } +
+                    scaleIn(InkFlowMotion.snappySpring(), initialScale = 0.88f),
+                exit = fadeOut(tween(130)) +
+                    slideOutVertically(tween(140)) { it / 3 } +
+                    scaleOut(tween(130), targetScale = 0.9f)
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SpeedDialActionPill(
+                        label = "New Notebook",
+                        icon = Icons.AutoMirrored.Rounded.NoteAdd,
+                        iconTint = palette.textPrimary,
+                        iconBg = palette.surfaceSubtle,
+                        onClick = {
+                            fabExpanded = false
+                            onCreateNote(activeFolderId)
+                        }
+                    )
+                    SpeedDialActionPill(
+                        label = "Scan Photos to PDF",
+                        icon = Icons.Rounded.CameraAlt,
+                        iconTint = Color(0xFF1F8A65),
+                        iconBg = Color(0xFF1F8A65).copy(alpha = 0.14f),
+                        onClick = {
+                            fabExpanded = false
+                            onPhotoToPdf(activeFolderId)
+                        }
+                    )
+                    SpeedDialActionPill(
+                        label = "Import PDF",
+                        icon = Icons.Rounded.FolderOpen,
+                        iconTint = palette.accent,
+                        iconBg = palette.accentSoft,
+                        onClick = {
+                            fabExpanded = false
+                            onImportPdf(activeFolderId)
+                        }
+                    )
+                }
+            }
+
+            // Primary + Circle FAB
+            Surface(
+                shape = CircleShape,
+                color = if (darkMode) palette.accent else palette.textPrimary,
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .size(58.dp)
+                    .bounceClick(pressedScale = 0.90f) { fabExpanded = !fabExpanded }
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = if (fabExpanded) "Close menu" else "Create or import",
+                        tint = Color.White,
+                        modifier = Modifier
+                            .size(26.dp)
+                            .rotate(fabRotation)
+                    )
+                }
+            }
         }
     }
 
@@ -383,12 +486,13 @@ fun LibraryScreen(
     renameTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { renameTarget = null },
-            title = { Text("Rename Document") },
+            title = { Text("Rename Document", fontWeight = FontWeight.SemiBold) },
             text = {
                 OutlinedTextField(
                     value = renameDraft,
                     onValueChange = { renameDraft = it },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     label = { Text("Title") }
                 )
             },
@@ -396,7 +500,7 @@ fun LibraryScreen(
                 TextButton(onClick = {
                     onRenameDocument(target, renameDraft)
                     renameTarget = null
-                }) { Text("Save") }
+                }) { Text("Save", fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
                 TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
@@ -408,25 +512,32 @@ fun LibraryScreen(
     if (createFolderOpen) {
         AlertDialog(
             onDismissRequest = { createFolderOpen = false },
-            title = { Text("New Folder") },
+            title = { Text("New Folder", fontWeight = FontWeight.SemiBold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     OutlinedTextField(
                         value = newFolderName,
                         onValueChange = { newFolderName = it },
                         singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
                         label = { Text("Folder name") }
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         FOLDER_COLORS.forEach { c ->
+                            val isSelected = newFolderColor == c
+                            val scale by animateFloatAsState(
+                                targetValue = if (isSelected) 1.15f else 1f,
+                                animationSpec = InkFlowMotion.bouncySpring(),
+                                label = "fldColorScale"
+                            )
                             Box(
                                 modifier = Modifier
-                                    .size(26.dp)
+                                    .size((26 * scale).dp)
                                     .clip(CircleShape)
                                     .background(Color(c))
                                     .border(
-                                        width = if (newFolderColor == c) 2.5.dp else 1.dp,
-                                        color = if (newFolderColor == c) textPrimary else borderColor,
+                                        width = if (isSelected) 2.5.dp else 1.dp,
+                                        color = if (isSelected) palette.textPrimary else palette.border,
                                         shape = CircleShape
                                     )
                                     .clickable { newFolderColor = c }
@@ -442,7 +553,7 @@ fun LibraryScreen(
                         newFolderName = ""
                         createFolderOpen = false
                     }
-                }) { Text("Create") }
+                }) { Text("Create", fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
                 TextButton(onClick = { createFolderOpen = false }) { Text("Cancel") }
@@ -454,45 +565,50 @@ fun LibraryScreen(
     moveTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { moveTarget = null },
-            title = { Text("Move to Folder") },
+            title = { Text("Move to Folder", fontWeight = FontWeight.SemiBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = "None (Unfiled)",
                         fontSize = 14.sp,
-                        fontWeight = if (target.folderId == null) FontWeight.Bold else FontWeight.Normal,
+                        fontWeight = if (target.folderId == null) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (target.folderId == null) palette.accent else palette.textPrimary,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (target.folderId == null) palette.accentSoft else Color.Transparent)
                             .clickable {
                                 onMoveToFolder(target, null)
                                 moveTarget = null
                             }
-                            .padding(10.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
                     )
                     folders.forEach { fld ->
+                        val isCurrent = target.folderId == fld.id
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isCurrent) palette.accentSoft else Color.Transparent)
                                 .clickable {
                                     onMoveToFolder(target, fld.id)
                                     moveTarget = null
                                 }
-                                .padding(10.dp)
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(10.dp)
+                                    .size(9.dp)
                                     .clip(CircleShape)
                                     .background(Color(fld.colorArgb))
                             )
                             Text(
                                 text = fld.name,
                                 fontSize = 14.sp,
-                                fontWeight = if (target.folderId == fld.id) FontWeight.Bold else FontWeight.Normal
+                                color = if (isCurrent) palette.accent else palette.textPrimary,
+                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal
                             )
                         }
                     }
@@ -506,41 +622,125 @@ fun LibraryScreen(
 }
 
 @Composable
-private fun FilterPill(
+private fun HeaderIconCircle(
+    icon: ImageVector,
+    contentDescription: String,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    val palette = LocalInkFlowPalette.current
+    val bg by animateColorAsState(
+        targetValue = if (active) palette.accentSoft else palette.surface,
+        animationSpec = tween(180),
+        label = "hdrBg"
+    )
+    val tint by animateColorAsState(
+        targetValue = if (active) palette.accent else palette.textPrimary,
+        animationSpec = tween(180),
+        label = "hdrTint"
+    )
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(bg)
+            .border(1.dp, if (active) palette.accent.copy(alpha = 0.35f) else palette.border, CircleShape)
+            .bounceClick(pressedScale = 0.90f, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(19.dp))
+    }
+}
+
+@Composable
+private fun SpeedDialActionPill(
+    label: String,
+    icon: ImageVector,
+    iconTint: Color,
+    iconBg: Color,
+    onClick: () -> Unit
+) {
+    val palette = LocalInkFlowPalette.current
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = palette.surfaceElevated,
+        shadowElevation = 8.dp,
+        modifier = Modifier
+            .border(1.dp, palette.border, RoundedCornerShape(999.dp))
+            .bounceClick(pressedScale = 0.94f, onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = label,
+                color = palette.textPrimary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(iconBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterChipPill(
     label: String,
     selected: Boolean,
     dotColor: Color?,
-    cardBg: Color,
-    borderColor: Color,
-    textPrimary: Color,
-    accent: Color,
     onClick: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = if (selected) accent.copy(alpha = 0.16f) else cardBg,
+    val palette = LocalInkFlowPalette.current
+    val bg by animateColorAsState(
+        targetValue = if (selected) (if (palette.isDark) palette.accent else palette.textPrimary) else palette.surface,
+        animationSpec = tween(200),
+        label = "chipBg"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) Color.White else palette.textSecondary,
+        animationSpec = tween(200),
+        label = "chipText"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) Color.Transparent else palette.border,
+        animationSpec = tween(200),
+        label = "chipBorder"
+    )
+
+    Box(
         modifier = Modifier
-            .border(1.dp, if (selected) accent else borderColor, RoundedCornerShape(999.dp))
             .clip(RoundedCornerShape(999.dp))
-            .clickable(onClick = onClick)
+            .background(bg)
+            .border(1.dp, borderColor, RoundedCornerShape(999.dp))
+            .bounceClick(pressedScale = 0.94f, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 7.dp)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (dotColor != null) {
                 Box(
                     modifier = Modifier
-                        .size(8.dp)
+                        .size(7.dp)
                         .clip(CircleShape)
-                        .background(dotColor)
+                        .background(if (selected) Color.White.copy(alpha = 0.9f) else dotColor)
                 )
             }
             Text(
                 text = label,
-                color = if (selected) accent else textPrimary,
-                fontSize = 12.sp,
+                color = textColor,
+                fontSize = 12.5.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
             )
         }
@@ -549,21 +749,18 @@ private fun FilterPill(
 
 @Composable
 private fun DocumentPreviewCard(
+    modifier: Modifier = Modifier,
     doc: DocumentMeta,
-    folderName: String?,
+    folder: FolderMeta?,
     thumbFile: File,
     refreshKey: Int,
-    cardBg: Color,
-    borderColor: Color,
-    textPrimary: Color,
-    textMuted: Color,
-    accent: Color,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     onMoveToFolder: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val palette = LocalInkFlowPalette.current
     var menuExpanded by remember { mutableStateOf(false) }
 
     val thumbBitmap = remember(doc.id, doc.updatedAt, refreshKey) {
@@ -573,136 +770,183 @@ private fun DocumentPreviewCard(
     }
 
     val dateStr = remember(doc.updatedAt) {
-        SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(doc.updatedAt))
+        SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(doc.updatedAt))
     }
 
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = cardBg,
-        modifier = Modifier
+    Column(
+        modifier = modifier
             .fillMaxWidth()
-            .shadow(4.dp, RoundedCornerShape(16.dp))
-            .border(1.dp, borderColor, RoundedCornerShape(16.dp))
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .bounceClick(pressedScale = 0.965f, onClick = onClick)
     ) {
-        Column {
+        // Tactile Paper Sheet Preview
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(0.75f)
+                .shadow(
+                    elevation = if (palette.isDark) 6.dp else 8.dp,
+                    shape = RoundedCornerShape(14.dp),
+                    ambientColor = Color.Black.copy(alpha = 0.14f),
+                    spotColor = Color.Black.copy(alpha = 0.18f)
+                )
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xFFFCFBF8))
+                .border(0.75.dp, palette.border, RoundedCornerShape(14.dp))
+        ) {
+            if (thumbBitmap != null) {
+                Image(
+                    bitmap = thumbBitmap,
+                    contentDescription = doc.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            // Subtle bottom depth vignette so white paper corners feel grounded
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(0.76f)
-                    .background(Color(0xFFFCFBF9))
+                    .height(44.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.10f))
+                        )
+                    )
+            )
+
+            // Understated frosted page count badge at bottom-right
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(Color(0xCC17181C))
+                    .padding(horizontal = 7.dp, vertical = 3.dp)
             ) {
-                if (thumbBitmap != null) {
-                    Image(
-                        bitmap = thumbBitmap,
-                        contentDescription = doc.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
+                Text(
+                    text = if (doc.isPdf) "PDF · ${doc.pageCount}p" else "${doc.pageCount}p",
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.2.sp
+                )
+            }
 
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (doc.isPdf) accent else Color(0xFF18181B),
+            // Animated Pin Badge
+            androidx.compose.animation.AnimatedVisibility(
+                visible = doc.pinned,
+                enter = scaleIn(InkFlowMotion.bouncySpring()) + fadeIn(),
+                exit = scaleOut(tween(120)) + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+            ) {
+                Box(
                     modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(8.dp)
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(palette.warmAccent),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = if (doc.isPdf) "PDF · ${doc.pageCount}p" else "NOTE · ${doc.pageCount}p",
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    Icon(
+                        Icons.Rounded.PushPin,
+                        contentDescription = "Pinned",
+                        tint = Color.White,
+                        modifier = Modifier.size(13.dp)
                     )
                 }
+            }
+        }
 
-                if (doc.pinned) {
-                    Surface(
-                        shape = CircleShape,
-                        color = Color(0xFFD97706),
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(8.dp)
-                            .size(22.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.Rounded.PushPin,
-                                contentDescription = "Pinned",
-                                tint = Color.White,
-                                modifier = Modifier.size(13.dp)
-                            )
-                        }
+        // Clean editorial caption row below the paper sheet (GoodNotes / Samsung Notes style)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 4.dp, end = 0.dp, top = 8.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = doc.title,
+                    color = palette.textPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    letterSpacing = (-0.15).sp
+                )
+                Spacer(Modifier.height(2.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (folder != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(Color(folder.colorArgb))
+                        )
+                        Text(
+                            text = "${folder.name} · $dateStr",
+                            color = palette.textMuted,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else {
+                        Text(
+                            text = dateStr,
+                            color = palette.textMuted,
+                            fontSize = 11.5.sp,
+                            maxLines = 1
+                        )
                     }
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = doc.title,
-                        color = textPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = if (folderName != null) "$folderName · $dateStr" else dateStr,
-                        color = textMuted,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.MoreHoriz,
+                        contentDescription = "Options",
+                        tint = palette.textMuted,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
-
-                Box {
-                    IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(30.dp)) {
-                        Icon(
-                            Icons.Rounded.MoreVert,
-                            contentDescription = "Options",
-                            tint = textMuted,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                        DropdownMenuItem(
-                            text = { Text(if (doc.pinned) "Unpin" else "Pin to top") },
-                            onClick = {
-                                menuExpanded = false
-                                onTogglePin()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Move to Folder") },
-                            onClick = {
-                                menuExpanded = false
-                                onMoveToFolder()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Rename") },
-                            onClick = {
-                                menuExpanded = false
-                                onRename()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Delete", color = Color(0xFFDC2626)) },
-                            onClick = {
-                                menuExpanded = false
-                                onDelete()
-                            }
-                        )
-                    }
+                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    DropdownMenuItem(
+                        text = { Text(if (doc.pinned) "Unpin" else "Pin to top") },
+                        onClick = {
+                            menuExpanded = false
+                            onTogglePin()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Move to Folder") },
+                        onClick = {
+                            menuExpanded = false
+                            onMoveToFolder()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Rename") },
+                        onClick = {
+                            menuExpanded = false
+                            onRename()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Delete", color = palette.danger) },
+                        onClick = {
+                            menuExpanded = false
+                            onDelete()
+                        }
+                    )
                 }
             }
         }

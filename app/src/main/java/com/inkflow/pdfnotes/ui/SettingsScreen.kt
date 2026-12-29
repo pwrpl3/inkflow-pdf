@@ -52,13 +52,13 @@ fun SettingsScreen(
     onImportBackupZip: () -> Unit,
     onBack: () -> Unit
 ) {
-    val dark = settings.darkMode
-    val bg = if (dark) Color(0xFF0E1014) else Color(0xFFF3F4F7)
-    val cardBg = if (dark) Color(0xFF171A22) else Color(0xFFFFFFFF)
-    val borderColor = if (dark) Color(0x1FFFFFFF) else Color(0x160F172A)
-    val textPrimary = if (dark) Color(0xFFF1F5F9) else Color(0xFF14171F)
-    val textMuted = if (dark) Color(0xFF8B95A7) else Color(0xFF647084)
-    val accent = Color(0xFF2563EB)
+    val palette = LocalInkFlowPalette.current
+    val bg = palette.background
+    val cardBg = palette.surface
+    val borderColor = palette.border
+    val textPrimary = palette.textPrimary
+    val textMuted = palette.textMuted
+    val accent = palette.accent
 
     Column(
         modifier = Modifier
@@ -70,13 +70,20 @@ fun SettingsScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 12.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = textPrimary)
             }
-            Text("Settings", color = textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text = "Settings",
+                color = textPrimary,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.6).sp
+            )
         }
 
         Column(
@@ -348,7 +355,7 @@ fun SettingsScreen(
             }
 
             Text(
-                text = "InkFlow PDF v1.5.3 · Local-First Vector PDF Annotator",
+                text = "InkFlow PDF v1.6.0 · Local-First Vector PDF Annotator",
                 color = textMuted,
                 fontSize = 12.sp,
                 modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 8.dp)

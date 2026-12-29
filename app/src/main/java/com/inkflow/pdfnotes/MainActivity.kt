@@ -14,9 +14,20 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -98,6 +109,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -133,10 +145,14 @@ import com.inkflow.pdfnotes.storage.AppSettings
 import com.inkflow.pdfnotes.storage.DocumentRepository
 import com.inkflow.pdfnotes.storage.SettingsStore
 import com.inkflow.pdfnotes.ui.ExtraNotesOverlay
+import com.inkflow.pdfnotes.ui.InkFlowMotion
+import com.inkflow.pdfnotes.ui.InkFlowTheme
 import com.inkflow.pdfnotes.ui.LibraryScreen
+import com.inkflow.pdfnotes.ui.LocalInkFlowPalette
 import com.inkflow.pdfnotes.ui.PageManagerOverlay
 import com.inkflow.pdfnotes.ui.PhotoToPdfStudio
 import com.inkflow.pdfnotes.ui.SettingsScreen
+import com.inkflow.pdfnotes.ui.bounceClick
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -341,133 +357,178 @@ fun InkFlowAppRoot(
         }
     }
 
-    MaterialTheme(colorScheme = if (appSettings.darkMode) darkColorScheme() else lightColorScheme()) {
+    InkFlowTheme(darkMode = appSettings.darkMode) {
         val doc = activeDoc
-        if (photoStudioOpen && doc == null) {
-            registerStylusKeyCallback(null)
-            BackHandler { photoStudioOpen = false }
-            PhotoToPdfStudio(
-                repo = repo,
-                darkMode = appSettings.darkMode,
-                isAddingToExistingPdf = false,
-                onCancel = { photoStudioOpen = false },
-                onComplete = { title, fitToA4, bitmaps ->
-                    scope.launch {
-                        val res = withContext(Dispatchers.IO) {
-                            val result = repo.createPdfFromBitmaps(title, bitmaps, fitToA4, pendingPhotoFolderId)
-                            bitmaps.forEach { if (!it.isRecycled) it.recycle() }
-                            result
+        val currentRoute = when {
+            doc != null -> "editor:${doc.id}"
+            photoStudioOpen -> "photo"
+            settingsOpen -> "settings"
+            else -> "library"
+        }
+
+        AnimatedContent(
+            targetState = currentRoute,
+            transitionSpec = {
+                when {
+                    targetState.startsWith("editor:") -> {
+                        (fadeIn(tween(220)) + scaleIn(InkFlowMotion.gentleSpring(), initialScale = 0.96f)) togetherWith
+                            fadeOut(tween(170))
+                    }
+                    initialState.startsWith("editor:") && targetState == "library" -> {
+                        (fadeIn(tween(200)) + scaleIn(tween(220), initialScale = 0.98f)) togetherWith
+                            (fadeOut(tween(160)) + scaleOut(tween(160), targetScale = 0.96f))
+                    }
+                    targetState == "settings" -> {
+                        (slideInHorizontally(InkFlowMotion.gentleSpring()) { it / 4 } + fadeIn(tween(200))) togetherWith
+                            (slideOutHorizontally(tween(180)) { -it / 6 } + fadeOut(tween(160)))
+                    }
+                    initialState == "settings" -> {
+                        (slideInHorizontally(InkFlowMotion.gentleSpring()) { -it / 6 } + fadeIn(tween(200))) togetherWith
+                            (slideOutHorizontally(tween(180)) { it / 4 } + fadeOut(tween(160)))
+                    }
+                    targetState == "photo" -> {
+                        (slideInVertically(InkFlowMotion.gentleSpring()) { it / 5 } + fadeIn(tween(220))) togetherWith
+                            fadeOut(tween(160))
+                    }
+                    else -> fadeIn(tween(200)) togetherWith fadeOut(tween(160))
+                }
+            },
+            label = "rootNavigation"
+        ) { route ->
+            when {
+                route == "photo" -> {
+                    registerStylusKeyCallback(null)
+                    BackHandler { photoStudioOpen = false }
+                    PhotoToPdfStudio(
+                        repo = repo,
+                        darkMode = appSettings.darkMode,
+                        isAddingToExistingPdf = false,
+                        onCancel = { photoStudioOpen = false },
+                        onComplete = { title, fitToA4, bitmaps ->
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    val result = repo.createPdfFromBitmaps(title, bitmaps, fitToA4, pendingPhotoFolderId)
+                                    bitmaps.forEach { if (!it.isRecycled) it.recycle() }
+                                    result
+                                }
+                                photoStudioOpen = false
+                                res.onSuccess { meta ->
+                                    refreshLibrary()
+                                    activeDoc = meta
+                                    Toast.makeText(context, "Created \"${meta.title}\" (${meta.pageCount} pages)", Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(context, "Could not create PDF: ${err.message}", Toast.LENGTH_LONG).show()
+                                }
+                            }
                         }
-                        photoStudioOpen = false
-                        res.onSuccess { meta ->
-                            refreshLibrary()
-                            activeDoc = meta
-                            Toast.makeText(context, "Created \"${meta.title}\" (${meta.pageCount} pages)", Toast.LENGTH_SHORT).show()
-                        }.onFailure { err ->
-                            Toast.makeText(context, "Could not create PDF: ${err.message}", Toast.LENGTH_LONG).show()
-                        }
+                    )
+                }
+                route == "settings" -> {
+                    registerStylusKeyCallback(null)
+                    BackHandler { settingsOpen = false }
+                    SettingsScreen(
+                        settings = appSettings,
+                        documentCount = documents.size,
+                        storageSizeLabel = storageSizeLabel,
+                        onUpdateSettings = { updateSettings(it) },
+                        onExportBackupZip = { exportZipLauncher.launch("InkFlow_Library_Backup.zip") },
+                        onImportBackupZip = { importZipLauncher.launch(arrayOf("application/zip")) },
+                        onBack = { settingsOpen = false }
+                    )
+                }
+                route == "library" -> {
+                    registerStylusKeyCallback(null)
+                    LibraryScreen(
+                        documents = documents,
+                        folders = folders,
+                        thumbnailProvider = { repo.thumbnailFile(it) },
+                        refreshKey = libraryRefreshKey,
+                        darkMode = appSettings.darkMode,
+                        onToggleDarkMode = { updateSettings(appSettings.copy(darkMode = !appSettings.darkMode)) },
+                        onOpenSettings = { settingsOpen = true },
+                        onOpenDocument = { activeDoc = it },
+                        onImportPdf = { fldId ->
+                            pendingImportFolderId = fldId
+                            openPdfLauncher.launch(arrayOf("application/pdf"))
+                        },
+                        onPhotoToPdf = { fldId ->
+                            pendingPhotoFolderId = fldId
+                            photoStudioOpen = true
+                        },
+                        onCreateNote = { fldId ->
+                            scope.launch {
+                                val created = withContext(Dispatchers.IO) {
+                                    repo.createNote(
+                                        title = "Note ${documents.size + 1}",
+                                        template = appSettings.defaultTemplate,
+                                        folderId = fldId
+                                    )
+                                }
+                                refreshLibrary()
+                                activeDoc = created
+                            }
+                        },
+                        onCreateFolder = { name, color ->
+                            scope.launch {
+                                withContext(Dispatchers.IO) { repo.createFolder(name, color) }
+                                refreshLibrary()
+                            }
+                        },
+                        onDeleteFolder = { fld ->
+                            scope.launch {
+                                withContext(Dispatchers.IO) { repo.deleteFolder(fld.id) }
+                                refreshLibrary()
+                            }
+                        },
+                        onMoveToFolder = { target, fldId ->
+                            scope.launch {
+                                withContext(Dispatchers.IO) { repo.moveToFolder(target.id, fldId) }
+                                refreshLibrary()
+                            }
+                        },
+                        onTogglePin = { target ->
+                            scope.launch {
+                                withContext(Dispatchers.IO) { repo.togglePin(target.id) }
+                                refreshLibrary()
+                            }
+                        },
+                        onRenameDocument = { target, newTitle ->
+                            scope.launch {
+                                withContext(Dispatchers.IO) { repo.renameDocument(target.id, newTitle) }
+                                refreshLibrary()
+                            }
+                        },
+                        onDeleteDocument = { target ->
+                            scope.launch {
+                                withContext(Dispatchers.IO) { repo.deleteDocument(target.id) }
+                                refreshLibrary()
+                                Toast.makeText(context, "Deleted \"${target.title}\"", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onExportBackupZip = { exportZipLauncher.launch("InkFlow_Library_Backup.zip") },
+                        onImportBackupZip = { importZipLauncher.launch(arrayOf("application/zip")) }
+                    )
+                }
+                else -> {
+                    val targetDoc = doc ?: documents.firstOrNull { "editor:${it.id}" == route }
+                    if (targetDoc != null) {
+                        DocumentEditorScreen(
+                            initialDoc = targetDoc,
+                            repo = repo,
+                            appSettings = appSettings,
+                            onUpdateSettings = { updateSettings(it) },
+                            registerStylusKeyCallback = registerStylusKeyCallback,
+                            onClose = {
+                                activeDoc = null
+                                refreshLibrary()
+                            },
+                            onBackgroundSaveComplete = {
+                                refreshLibrary()
+                            }
+                        )
                     }
                 }
-            )
-        } else if (settingsOpen && doc == null) {
-            registerStylusKeyCallback(null)
-            BackHandler { settingsOpen = false }
-            SettingsScreen(
-                settings = appSettings,
-                documentCount = documents.size,
-                storageSizeLabel = storageSizeLabel,
-                onUpdateSettings = { updateSettings(it) },
-                onExportBackupZip = { exportZipLauncher.launch("InkFlow_Library_Backup.zip") },
-                onImportBackupZip = { importZipLauncher.launch(arrayOf("application/zip")) },
-                onBack = { settingsOpen = false }
-            )
-        } else if (doc == null) {
-            registerStylusKeyCallback(null)
-            LibraryScreen(
-                documents = documents,
-                folders = folders,
-                thumbnailProvider = { repo.thumbnailFile(it) },
-                refreshKey = libraryRefreshKey,
-                darkMode = appSettings.darkMode,
-                onToggleDarkMode = { updateSettings(appSettings.copy(darkMode = !appSettings.darkMode)) },
-                onOpenSettings = { settingsOpen = true },
-                onOpenDocument = { activeDoc = it },
-                onImportPdf = { fldId ->
-                    pendingImportFolderId = fldId
-                    openPdfLauncher.launch(arrayOf("application/pdf"))
-                },
-                onPhotoToPdf = { fldId ->
-                    pendingPhotoFolderId = fldId
-                    photoStudioOpen = true
-                },
-                onCreateNote = { fldId ->
-                    scope.launch {
-                        val created = withContext(Dispatchers.IO) {
-                            repo.createNote(
-                                title = "Note ${documents.size + 1}",
-                                template = appSettings.defaultTemplate,
-                                folderId = fldId
-                            )
-                        }
-                        refreshLibrary()
-                        activeDoc = created
-                    }
-                },
-                onCreateFolder = { name, color ->
-                    scope.launch {
-                        withContext(Dispatchers.IO) { repo.createFolder(name, color) }
-                        refreshLibrary()
-                    }
-                },
-                onDeleteFolder = { fld ->
-                    scope.launch {
-                        withContext(Dispatchers.IO) { repo.deleteFolder(fld.id) }
-                        refreshLibrary()
-                    }
-                },
-                onMoveToFolder = { target, fldId ->
-                    scope.launch {
-                        withContext(Dispatchers.IO) { repo.moveToFolder(target.id, fldId) }
-                        refreshLibrary()
-                    }
-                },
-                onTogglePin = { target ->
-                    scope.launch {
-                        withContext(Dispatchers.IO) { repo.togglePin(target.id) }
-                        refreshLibrary()
-                    }
-                },
-                onRenameDocument = { target, newTitle ->
-                    scope.launch {
-                        withContext(Dispatchers.IO) { repo.renameDocument(target.id, newTitle) }
-                        refreshLibrary()
-                    }
-                },
-                onDeleteDocument = { target ->
-                    scope.launch {
-                        withContext(Dispatchers.IO) { repo.deleteDocument(target.id) }
-                        refreshLibrary()
-                        Toast.makeText(context, "Deleted \"${target.title}\"", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onExportBackupZip = { exportZipLauncher.launch("InkFlow_Library_Backup.zip") },
-                onImportBackupZip = { importZipLauncher.launch(arrayOf("application/zip")) }
-            )
-        } else {
-            DocumentEditorScreen(
-                initialDoc = doc,
-                repo = repo,
-                appSettings = appSettings,
-                onUpdateSettings = { updateSettings(it) },
-                registerStylusKeyCallback = registerStylusKeyCallback,
-                onClose = {
-                    activeDoc = null
-                    refreshLibrary()
-                },
-                onBackgroundSaveComplete = {
-                    refreshLibrary()
-                }
-            )
+            }
         }
     }
 }
@@ -885,10 +946,11 @@ private fun DocumentEditorScreen(
     val canRedo = remember(historyTick) { history.redoStack.isNotEmpty() }
     val currentPageEntry = pages.getOrNull(visiblePageIndex)
 
-    val surfaceColor = if (darkMode) Color(0xE81B1F28) else Color(0xEEFFFFFF)
-    val borderColor = if (darkMode) Color(0x22FFFFFF) else Color(0x180F172A)
-    val textColor = if (darkMode) Color(0xFFF1F5F9) else Color(0xFF14171F)
-    val accentColor = Color(0xFF2563EB)
+    val palette = LocalInkFlowPalette.current
+    val surfaceColor = palette.surfaceFrosted
+    val borderColor = palette.border
+    val textColor = palette.textPrimary
+    val accentColor = palette.accent
 
     Box(modifier = Modifier.fillMaxSize()) {
         // 1. Main Multi-Page Canvas
@@ -993,8 +1055,8 @@ private fun DocumentEditorScreen(
         // 2. Floating Top Bar (auto-hides smoothly while writing if enabled in Settings)
         AnimatedVisibility(
             visible = !(appSettings.autoHideTopBar && isDrawingActive),
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(180)) + slideInVertically(InkFlowMotion.snappySpring()) { -it / 2 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { -it / 2 },
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
             Row(
@@ -1278,14 +1340,20 @@ private fun DocumentEditorScreen(
         }
 
         // Quick Ruler Angle Chips when Ruler is active
-        if (rulerVisible) {
+        AnimatedVisibility(
+            visible = rulerVisible,
+            enter = fadeIn(tween(180)) + scaleIn(InkFlowMotion.snappySpring(), initialScale = 0.88f) + slideInHorizontally(InkFlowMotion.snappySpring()) { -it / 3 },
+            exit = fadeOut(tween(130)) + scaleOut(tween(130), targetScale = 0.9f),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .statusBarsPadding()
+                .padding(top = 62.dp, start = 12.dp)
+        ) {
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = surfaceColor,
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .statusBarsPadding()
-                    .padding(top = 62.dp, start = 12.dp)
+                    .shadow(8.dp, RoundedCornerShape(999.dp))
                     .border(1.dp, borderColor, RoundedCornerShape(999.dp))
             ) {
                 Row(
@@ -1294,15 +1362,17 @@ private fun DocumentEditorScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     listOf(0f to "0°", 30f to "30°", 45f to "45°", 90f to "90°").forEach { (deg, label) ->
+                        val activeAngle = kotlin.math.abs(rulerAngle - deg) < 2f
                         Text(
                             text = label,
-                            color = if (kotlin.math.abs(rulerAngle - deg) < 2f) accentColor else textColor,
+                            color = if (activeAngle) accentColor else textColor,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { rulerAngle = deg }
-                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (activeAngle) palette.accentSoft else Color.Transparent)
+                                .bounceClick { rulerAngle = deg }
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
                         )
                     }
                 }
@@ -1310,38 +1380,43 @@ private fun DocumentEditorScreen(
         }
 
         // Lasso Selection Floating Action Pill
-        if (selectionCount > 0) {
+        AnimatedVisibility(
+            visible = selectionCount > 0,
+            enter = fadeIn(tween(180)) + scaleIn(InkFlowMotion.snappySpring(), initialScale = 0.88f) + slideInVertically(InkFlowMotion.snappySpring()) { -it / 2 },
+            exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.9f),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 62.dp)
+        ) {
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(18.dp),
                 color = surfaceColor,
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 62.dp)
-                    .shadow(10.dp, RoundedCornerShape(16.dp))
-                    .border(1.dp, accentColor.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                    .shadow(12.dp, RoundedCornerShape(18.dp))
+                    .border(1.dp, accentColor.copy(alpha = 0.4f), RoundedCornerShape(18.dp))
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Text("$selectionCount", color = accentColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     INK_PALETTE.take(5).forEach { argb ->
                         Box(
                             modifier = Modifier
-                                .size(20.dp)
+                                .size(21.dp)
                                 .clip(CircleShape)
                                 .background(Color(resolveInkColor(argb, darkMode && !docMeta.isPdf)))
                                 .border(1.dp, borderColor, CircleShape)
-                                .clickable { canvasViewRef?.recolorSelection(argb) }
+                                .bounceClick(pressedScale = 0.86f) { canvasViewRef?.recolorSelection(argb) }
                         )
                     }
                     IconButton(onClick = { canvasViewRef?.duplicateSelection() }, modifier = Modifier.size(30.dp)) {
                         Icon(Icons.Rounded.ContentCopy, contentDescription = "Duplicate", tint = textColor, modifier = Modifier.size(16.dp))
                     }
                     IconButton(onClick = { canvasViewRef?.deleteSelection() }, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = Color(0xFFDC2626), modifier = Modifier.size(17.dp))
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = palette.danger, modifier = Modifier.size(17.dp))
                     }
                     IconButton(onClick = { canvasViewRef?.clearSelection() }, modifier = Modifier.size(30.dp)) {
                         Icon(Icons.Rounded.Check, contentDescription = "Done", tint = accentColor, modifier = Modifier.size(17.dp))
@@ -1364,201 +1439,254 @@ private fun DocumentEditorScreen(
                 .navigationBarsPadding()
                 .padding(top = if (dockEdge == DockEdge.TOP) 72.dp else 10.dp, bottom = 12.dp, start = 10.dp, end = 10.dp)
         ) {
-            if (toolbarCollapsed) {
-                Surface(
-                    shape = CircleShape,
-                    color = surfaceColor,
-                    modifier = Modifier.shadow(10.dp, CircleShape).border(1.dp, borderColor, CircleShape)
-                ) {
-                    IconButton(onClick = { toolbarCollapsed = false }) {
-                        Icon(Icons.Rounded.Create, contentDescription = "Expand Toolbar", tint = accentColor)
-                    }
-                }
-            } else {
-                val isVertical = dockEdge == DockEdge.LEFT || dockEdge == DockEdge.RIGHT
-
-                val presetsBar: @Composable () -> Unit = {
+            AnimatedContent(
+                targetState = toolbarCollapsed,
+                transitionSpec = {
+                    (fadeIn(tween(180)) + scaleIn(InkFlowMotion.snappySpring(), initialScale = 0.86f)) togetherWith
+                        (fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.86f))
+                },
+                label = "toolbarCollapse"
+            ) { collapsed ->
+                if (collapsed) {
                     Surface(
-                        shape = RoundedCornerShape(999.dp),
+                        shape = CircleShape,
                         color = surfaceColor,
-                        modifier = Modifier.shadow(8.dp, RoundedCornerShape(999.dp)).border(1.dp, borderColor, RoundedCornerShape(999.dp))
+                        modifier = Modifier
+                            .shadow(12.dp, CircleShape)
+                            .border(1.dp, borderColor, CircleShape)
+                            .bounceClick(pressedScale = 0.90f) { toolbarCollapsed = false }
                     ) {
-                        val content: @Composable () -> Unit = {
-                            penPresets.forEach { preset ->
-                                val activeBrush = toolConfig.brushes[preset.brush]
-                                val isMatch = toolConfig.activeTool.name == preset.brush.name &&
-                                    activeBrush?.colorArgb == preset.colorArgb &&
-                                    kotlin.math.abs((activeBrush.width) - preset.width) < 0.5f
+                        Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.Create, contentDescription = "Expand Toolbar", tint = accentColor, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                } else {
+                    val isVertical = dockEdge == DockEdge.LEFT || dockEdge == DockEdge.RIGHT
+
+                    val presetsBar: @Composable () -> Unit = {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = surfaceColor,
+                            modifier = Modifier.shadow(10.dp, RoundedCornerShape(999.dp)).border(1.dp, borderColor, RoundedCornerShape(999.dp))
+                        ) {
+                            val content: @Composable () -> Unit = {
+                                penPresets.forEach { preset ->
+                                    val activeBrush = toolConfig.brushes[preset.brush]
+                                    val isMatch = toolConfig.activeTool.name == preset.brush.name &&
+                                        activeBrush?.colorArgb == preset.colorArgb &&
+                                        kotlin.math.abs((activeBrush.width) - preset.width) < 0.5f
+                                    val presetScale by animateFloatAsState(
+                                        targetValue = if (isMatch) 1.14f else 1f,
+                                        animationSpec = InkFlowMotion.bouncySpring(),
+                                        label = "presetScale"
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .graphicsLayer { scaleX = presetScale; scaleY = presetScale }
+                                            .clip(CircleShape)
+                                            .background(
+                                                Color(resolveInkColor(preset.colorArgb, darkMode && !docMeta.isPdf))
+                                                    .copy(alpha = if (preset.brush == BrushType.HIGHLIGHTER) 0.55f else 1f)
+                                            )
+                                            .border(if (isMatch) 2.5.dp else 1.dp, if (isMatch) accentColor else borderColor, CircleShape)
+                                            .bounceClick(pressedScale = 0.86f) {
+                                                val tool = ToolType.valueOf(preset.brush.name)
+                                                lastPenTool = tool
+                                                val updatedBrushes = toolConfig.brushes.toMutableMap()
+                                                updatedBrushes[preset.brush] = updatedBrushes[preset.brush]!!.copy(
+                                                    colorArgb = preset.colorArgb, width = preset.width, opacity = preset.opacity
+                                                )
+                                                toolConfig = toolConfig.copy(activeTool = tool, brushes = updatedBrushes)
+                                            }
+                                    )
+                                }
                                 Box(
                                     modifier = Modifier
                                         .size(26.dp)
                                         .clip(CircleShape)
-                                        .background(
-                                            Color(resolveInkColor(preset.colorArgb, darkMode && !docMeta.isPdf))
-                                                .copy(alpha = if (preset.brush == BrushType.HIGHLIGHTER) 0.55f else 1f)
-                                        )
-                                        .border(if (isMatch) 2.5.dp else 1.dp, if (isMatch) accentColor else borderColor, CircleShape)
-                                        .clickable {
-                                            val tool = ToolType.valueOf(preset.brush.name)
-                                            lastPenTool = tool
-                                            val updatedBrushes = toolConfig.brushes.toMutableMap()
-                                            updatedBrushes[preset.brush] = updatedBrushes[preset.brush]!!.copy(
-                                                colorArgb = preset.colorArgb, width = preset.width, opacity = preset.opacity
-                                            )
-                                            toolConfig = toolConfig.copy(activeTool = tool, brushes = updatedBrushes)
-                                        }
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(26.dp)
-                                    .clip(CircleShape)
-                                    .border(1.dp, borderColor, CircleShape)
-                                    .clickable {
-                                        val brush = when (toolConfig.activeTool) {
-                                            ToolType.BALLPOINT -> BrushType.BALLPOINT
-                                            ToolType.FOUNTAIN -> BrushType.FOUNTAIN
-                                            ToolType.PENCIL -> BrushType.PENCIL
-                                            ToolType.HIGHLIGHTER -> BrushType.HIGHLIGHTER
-                                            else -> null
-                                        }
-                                        if (brush != null) {
-                                            val cfg = toolConfig.brushes[brush]!!
-                                            penPresets = penPresets.takeLast(5) + PenPreset(brush = brush, colorArgb = cfg.colorArgb, width = cfg.width, opacity = cfg.opacity)
-                                            Toast.makeText(context, "Pinned pen preset", Toast.LENGTH_SHORT).show()
-                                        }
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = "Pin Pen", tint = textColor, modifier = Modifier.size(14.dp))
-                            }
-                        }
-
-                        if (isVertical) {
-                            Column(modifier = Modifier.padding(5.dp), verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) { content() }
-                        } else {
-                            Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) { content() }
-                        }
-                    }
-                }
-
-                val dockContent: @Composable () -> Unit = {
-                    val tools: List<Triple<ToolType, ImageVector, String>> = listOf(
-                        Triple(ToolType.BALLPOINT, Icons.Rounded.Edit, "Ballpoint"),
-                        Triple(ToolType.FOUNTAIN, Icons.Rounded.Create, "Fountain"),
-                        Triple(ToolType.PENCIL, Icons.Rounded.Brush, "Pencil"),
-                        Triple(ToolType.HIGHLIGHTER, Icons.Rounded.BorderColor, "Highlighter"),
-                        Triple(ToolType.ERASER, Icons.Rounded.AutoFixHigh, "Eraser"),
-                        Triple(ToolType.LASSO, Icons.Rounded.Gesture, "Lasso"),
-                        Triple(ToolType.PAN, Icons.Rounded.PanTool, "Pan")
-                    )
-
-                    val renderItems: @Composable () -> Unit = {
-                        tools.forEach { (type, icon, label) ->
-                            val selected = toolConfig.activeTool == type
-                            val brushDotColor = when (type) {
-                                ToolType.BALLPOINT -> toolConfig.brushes[BrushType.BALLPOINT]?.colorArgb
-                                ToolType.FOUNTAIN -> toolConfig.brushes[BrushType.FOUNTAIN]?.colorArgb
-                                ToolType.PENCIL -> toolConfig.brushes[BrushType.PENCIL]?.colorArgb
-                                ToolType.HIGHLIGHTER -> toolConfig.brushes[BrushType.HIGHLIGHTER]?.colorArgb
-                                else -> null
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(37.dp)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(if (selected) accentColor.copy(alpha = 0.16f) else Color.Transparent)
-                                    .clickable {
-                                        if (toolConfig.activeTool == type && type != ToolType.PAN && type != ToolType.LASSO) {
-                                            inspectorOpen = !inspectorOpen
-                                        } else {
-                                            if (type != ToolType.ERASER && type != ToolType.PAN && type != ToolType.LASSO) lastPenTool = type
-                                            toolConfig = toolConfig.copy(activeTool = type)
-                                            if (type == ToolType.PAN || type == ToolType.LASSO) inspectorOpen = false
-                                        }
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(icon, contentDescription = label, tint = if (selected) accentColor else textColor, modifier = Modifier.size(19.dp))
-                                if (brushDotColor != null) {
-                                    Box(
-                                        modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp).size(6.dp).clip(CircleShape)
-                                            .background(Color(resolveInkColor(brushDotColor, darkMode && !docMeta.isPdf)))
-                                    )
+                                        .border(1.dp, borderColor, CircleShape)
+                                        .bounceClick(pressedScale = 0.88f) {
+                                            val brush = when (toolConfig.activeTool) {
+                                                ToolType.BALLPOINT -> BrushType.BALLPOINT
+                                                ToolType.FOUNTAIN -> BrushType.FOUNTAIN
+                                                ToolType.PENCIL -> BrushType.PENCIL
+                                                ToolType.HIGHLIGHTER -> BrushType.HIGHLIGHTER
+                                                else -> null
+                                            }
+                                            if (brush != null) {
+                                                val cfg = toolConfig.brushes[brush]!!
+                                                penPresets = penPresets.takeLast(5) + PenPreset(brush = brush, colorArgb = cfg.colorArgb, width = cfg.width, opacity = cfg.opacity)
+                                                Toast.makeText(context, "Pinned pen preset", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = "Pin Pen", tint = textColor, modifier = Modifier.size(14.dp))
                                 }
                             }
+
+                            if (isVertical) {
+                                Column(modifier = Modifier.padding(5.dp), verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) { content() }
+                            } else {
+                                Row(modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) { content() }
+                            }
+                        }
+                    }
+
+                    val dockContent: @Composable () -> Unit = {
+                        val tools: List<Triple<ToolType, ImageVector, String>> = listOf(
+                            Triple(ToolType.BALLPOINT, Icons.Rounded.Edit, "Ballpoint"),
+                            Triple(ToolType.FOUNTAIN, Icons.Rounded.Create, "Fountain"),
+                            Triple(ToolType.PENCIL, Icons.Rounded.Brush, "Pencil"),
+                            Triple(ToolType.HIGHLIGHTER, Icons.Rounded.BorderColor, "Highlighter"),
+                            Triple(ToolType.ERASER, Icons.Rounded.AutoFixHigh, "Eraser"),
+                            Triple(ToolType.LASSO, Icons.Rounded.Gesture, "Lasso"),
+                            Triple(ToolType.PAN, Icons.Rounded.PanTool, "Pan")
+                        )
+
+                        val renderItems: @Composable () -> Unit = {
+                            tools.forEach { (type, icon, label) ->
+                                val selected = toolConfig.activeTool == type
+                                val brushDotColor = when (type) {
+                                    ToolType.BALLPOINT -> toolConfig.brushes[BrushType.BALLPOINT]?.colorArgb
+                                    ToolType.FOUNTAIN -> toolConfig.brushes[BrushType.FOUNTAIN]?.colorArgb
+                                    ToolType.PENCIL -> toolConfig.brushes[BrushType.PENCIL]?.colorArgb
+                                    ToolType.HIGHLIGHTER -> toolConfig.brushes[BrushType.HIGHLIGHTER]?.colorArgb
+                                    else -> null
+                                }
+                                val itemBg by animateColorAsState(
+                                    targetValue = if (selected) palette.accentSoft else Color.Transparent,
+                                    animationSpec = tween(180),
+                                    label = "toolBg"
+                                )
+                                val itemTint by animateColorAsState(
+                                    targetValue = if (selected) accentColor else textColor,
+                                    animationSpec = tween(180),
+                                    label = "toolTint"
+                                )
+                                val itemScale by animateFloatAsState(
+                                    targetValue = if (selected) 1.08f else 1f,
+                                    animationSpec = InkFlowMotion.bouncySpring(),
+                                    label = "toolScale"
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(37.dp)
+                                        .graphicsLayer { scaleX = itemScale; scaleY = itemScale }
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(itemBg)
+                                        .bounceClick(pressedScale = 0.88f) {
+                                            if (toolConfig.activeTool == type && type != ToolType.PAN && type != ToolType.LASSO) {
+                                                inspectorOpen = !inspectorOpen
+                                            } else {
+                                                if (type != ToolType.ERASER && type != ToolType.PAN && type != ToolType.LASSO) lastPenTool = type
+                                                toolConfig = toolConfig.copy(activeTool = type)
+                                                if (type == ToolType.PAN || type == ToolType.LASSO) inspectorOpen = false
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(icon, contentDescription = label, tint = itemTint, modifier = Modifier.size(19.dp))
+                                    if (brushDotColor != null) {
+                                        Box(
+                                            modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp).size(6.dp).clip(CircleShape)
+                                                .background(Color(resolveInkColor(brushDotColor, darkMode && !docMeta.isPdf)))
+                                        )
+                                    }
+                                }
+                            }
+
+                            IconButton(onClick = { inspectorOpen = !inspectorOpen }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Rounded.Tune, contentDescription = "Settings", tint = if (inspectorOpen) accentColor else textColor, modifier = Modifier.size(18.dp))
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    val next = !toolConfig.palmRejection
+                                    toolConfig = toolConfig.copy(palmRejection = next)
+                                    Toast.makeText(context, if (next) "Palm Rejection ON" else "Touch & Stylus drawing ON", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(Icons.Rounded.Shield, contentDescription = "Palm Rejection", tint = if (toolConfig.palmRejection) accentColor else textColor.copy(alpha = 0.65f), modifier = Modifier.size(18.dp))
+                            }
+
+                            IconButton(onClick = { inspectorOpen = false; toolbarCollapsed = true }, modifier = Modifier.size(32.dp)) {
+                                Icon(if (dockEdge == DockEdge.TOP) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, contentDescription = "Collapse", tint = textColor.copy(alpha = 0.7f), modifier = Modifier.size(17.dp))
+                            }
                         }
 
-                        IconButton(onClick = { inspectorOpen = !inspectorOpen }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Rounded.Tune, contentDescription = "Settings", tint = if (inspectorOpen) accentColor else textColor, modifier = Modifier.size(18.dp))
-                        }
-
-                        IconButton(
-                            onClick = {
-                                val next = !toolConfig.palmRejection
-                                toolConfig = toolConfig.copy(palmRejection = next)
-                                Toast.makeText(context, if (next) "Palm Rejection ON" else "Touch & Stylus drawing ON", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.size(36.dp)
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = surfaceColor,
+                            modifier = Modifier.shadow(14.dp, RoundedCornerShape(20.dp)).border(1.dp, borderColor, RoundedCornerShape(20.dp))
                         ) {
-                            Icon(Icons.Rounded.Shield, contentDescription = "Palm Rejection", tint = if (toolConfig.palmRejection) accentColor else textColor.copy(alpha = 0.65f), modifier = Modifier.size(18.dp))
-                        }
-
-                        IconButton(onClick = { inspectorOpen = false; toolbarCollapsed = true }, modifier = Modifier.size(32.dp)) {
-                            Icon(if (dockEdge == DockEdge.TOP) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, contentDescription = "Collapse", tint = textColor.copy(alpha = 0.7f), modifier = Modifier.size(17.dp))
-                        }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = surfaceColor,
-                        modifier = Modifier.shadow(12.dp, RoundedCornerShape(18.dp)).border(1.dp, borderColor, RoundedCornerShape(18.dp))
-                    ) {
-                        if (isVertical) {
-                            Column(modifier = Modifier.padding(5.dp), verticalArrangement = Arrangement.spacedBy(2.dp), horizontalAlignment = Alignment.CenterHorizontally) { renderItems() }
-                        } else {
-                            Row(modifier = Modifier.padding(5.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) { renderItems() }
+                            if (isVertical) {
+                                Column(modifier = Modifier.padding(5.dp), verticalArrangement = Arrangement.spacedBy(2.dp), horizontalAlignment = Alignment.CenterHorizontally) { renderItems() }
+                            } else {
+                                Row(modifier = Modifier.padding(5.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) { renderItems() }
+                            }
                         }
                     }
-                }
 
-                val inspectorCard: @Composable () -> Unit = {
-                    BrushInspectorCard(
-                        toolConfig = toolConfig,
-                        darkMode = darkMode && !docMeta.isPdf,
-                        dockEdge = dockEdge,
-                        surfaceColor = surfaceColor,
-                        borderColor = borderColor,
-                        textColor = textColor,
-                        accentColor = accentColor,
-                        onUpdateConfig = { toolConfig = it },
-                        onChangeDock = { dockEdge = it }
-                    )
-                }
+                    val inspectorPanel: @Composable () -> Unit = {
+                        AnimatedVisibility(
+                            visible = inspectorOpen,
+                            enter = fadeIn(tween(170)) + scaleIn(InkFlowMotion.snappySpring(), initialScale = 0.92f),
+                            exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.92f)
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(
+                                    bottom = if (dockEdge == DockEdge.BOTTOM) 8.dp else 0.dp,
+                                    top = if (dockEdge == DockEdge.TOP) 8.dp else 0.dp,
+                                    start = if (dockEdge == DockEdge.LEFT) 8.dp else 0.dp,
+                                    end = if (dockEdge == DockEdge.RIGHT) 8.dp else 0.dp
+                                )
+                            ) {
+                                BrushInspectorCard(
+                                    toolConfig = toolConfig,
+                                    darkMode = darkMode && !docMeta.isPdf,
+                                    dockEdge = dockEdge,
+                                    surfaceColor = surfaceColor,
+                                    borderColor = borderColor,
+                                    textColor = textColor,
+                                    accentColor = accentColor,
+                                    onUpdateConfig = { toolConfig = it },
+                                    onChangeDock = { dockEdge = it }
+                                )
+                            }
+                        }
+                    }
 
-                when (dockEdge) {
-                    DockEdge.BOTTOM -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (inspectorOpen) { inspectorCard(); Spacer(Modifier.height(8.dp)) }
-                        presetsBar(); Spacer(Modifier.height(6.dp)); dockContent()
-                    }
-                    DockEdge.TOP -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        dockContent(); Spacer(Modifier.height(6.dp)); presetsBar()
-                        if (inspectorOpen) { Spacer(Modifier.height(8.dp)); inspectorCard() }
-                    }
-                    DockEdge.LEFT -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        dockContent(); Spacer(Modifier.width(6.dp)); presetsBar()
-                        if (inspectorOpen) { Spacer(Modifier.width(8.dp)); inspectorCard() }
-                    }
-                    DockEdge.RIGHT -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (inspectorOpen) { inspectorCard(); Spacer(Modifier.width(8.dp)) }
-                        presetsBar(); Spacer(Modifier.width(6.dp)); dockContent()
+                    when (dockEdge) {
+                        DockEdge.BOTTOM -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            inspectorPanel()
+                            presetsBar(); Spacer(Modifier.height(6.dp)); dockContent()
+                        }
+                        DockEdge.TOP -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            dockContent(); Spacer(Modifier.height(6.dp)); presetsBar()
+                            inspectorPanel()
+                        }
+                        DockEdge.LEFT -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            dockContent(); Spacer(Modifier.width(6.dp)); presetsBar()
+                            inspectorPanel()
+                        }
+                        DockEdge.RIGHT -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            inspectorPanel()
+                            presetsBar(); Spacer(Modifier.width(6.dp)); dockContent()
+                        }
                     }
                 }
             }
         }
 
         // 4. Page Manager & Bookmarks Overlay
-        if (pageManagerOpen) {
+        AnimatedVisibility(
+            visible = pageManagerOpen,
+            enter = fadeIn(tween(200)) + slideInVertically(InkFlowMotion.gentleSpring()) { it / 6 },
+            exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 6 }
+        ) {
             PageManagerOverlay(
                 pages = pages,
                 currentPageIndex = visiblePageIndex,
@@ -1611,15 +1739,20 @@ private fun DocumentEditorScreen(
             )
         }
 
-        // 5. Per-Page Extra Notes Scratchpad Overlay
-        val extraIdx = extraNotesPageIndex
-        if (extraIdx != null) {
-            val targetEntry = pages.getOrNull(extraIdx)
+        // 5. Per-Page Extra Notes Scratchpad Overlay (slides in smoothly from right edge!)
+        var lastExtraIdx by remember { mutableIntStateOf(0) }
+        if (extraNotesPageIndex != null) lastExtraIdx = extraNotesPageIndex!!
+        AnimatedVisibility(
+            visible = extraNotesPageIndex != null,
+            enter = slideInHorizontally(InkFlowMotion.gentleSpring()) { it } + fadeIn(tween(180)),
+            exit = slideOutHorizontally(tween(200)) { it } + fadeOut(tween(160))
+        ) {
+            val targetEntry = pages.getOrNull(lastExtraIdx)
             if (targetEntry != null) {
                 ExtraNotesOverlay(
                     docId = docMeta.id,
                     docTitle = docMeta.title,
-                    parentPageNumber = extraIdx + 1,
+                    parentPageNumber = lastExtraIdx + 1,
                     pageId = targetEntry.id,
                     repo = repo,
                     pdfEngine = pdfEngine,
@@ -1628,7 +1761,7 @@ private fun DocumentEditorScreen(
                     onClose = { updatedCount ->
                         extraNotesPageIndex = null
                         val nextPages = pages.mapIndexed { i, p ->
-                            if (i == extraIdx) p.copy(extraNotePageCount = updatedCount) else p
+                            if (i == lastExtraIdx) p.copy(extraNotePageCount = updatedCount) else p
                         }
                         persistMetaPages(nextPages)
                     }
@@ -1637,7 +1770,11 @@ private fun DocumentEditorScreen(
         }
 
         // 6. Add Photo Page(s) Scanner Studio Overlay
-        if (addPhotoPagesStudioOpen) {
+        AnimatedVisibility(
+            visible = addPhotoPagesStudioOpen,
+            enter = slideInVertically(InkFlowMotion.gentleSpring()) { it / 4 } + fadeIn(tween(200)),
+            exit = slideOutVertically(tween(160)) { it / 4 } + fadeOut(tween(150))
+        ) {
             BackHandler { addPhotoPagesStudioOpen = false }
             PhotoToPdfStudio(
                 repo = repo,
