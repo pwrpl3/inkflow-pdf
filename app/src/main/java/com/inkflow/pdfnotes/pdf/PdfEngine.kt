@@ -1,0 +1,272 @@
+package com.inkflow.pdfnotes.pdf
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.RectF
+import android.graphics.pdf.PdfDocument
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.util.LruCache
+import com.inkflow.pdfnotes.canvas.StrokeRenderer
+import com.inkflow.pdfnotes.model.CanvasObject
+import com.inkflow.pdfnotes.model.PageEntry
+import com.inkflow.pdfnotes.model.PageSize
+import com.inkflow.pdfnotes.model.PaperTemplate
+import com.inkflow.pdfnotes.model.VectorStroke
+import java.io.File
+import java.io.FileOutputStream
+
+private data class CachedPageEntry(
+    val bitmap: Bitmap,
+    val qualityTier: Int
+)
+
+/**
+ * Native Android PDF engine supporting:
+ * - PageEntry lists (original PDF pages + inserted blank pages + 90°/180°/270° rotation)
+ * - Dynamic zoom-aware PDF re-rendering (1.7x -> 3.0x above 175% zoom)
+ * - Mini thumbnails for Page Jump Strip & Page Manager
+ * - Exporting annotated PDFs (including CanvasObjects) and printable Extra Notes PDFs
+ */
+class PdfEngine(private val context: Context) {
+
+    private var fileDescriptor: ParcelFileDescriptor? = null
+    private var renderer: PdfRenderer? = null
+
+    var isPdfLoaded: Boolean = false
+        private set
+
+    var sourcePageSizes: List<PageSize> = emptyList()
+        private set
+
+    val sourcePageCount: Int
+        get() = renderer?.pageCount ?: 0
+
+    private val pageCache = LruCache<Int, CachedPageEntry>(6)
+    private val thumbCache = LruCache<Int, Bitmap>(32)
+
+    @Synchronized
+    fun openPdfFile(file: File): Result<List<PageSize>> {
+        return runCatching {
+            close()
+            if (!file.exists()) error("Saved PDF file missing")
+            val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            val pdfRenderer = PdfRenderer(pfd)
+            val sizes = ArrayList<PageSize>(pdfRenderer.pageCount)
+            for (i in 0 until pdfRenderer.pageCount) {
+                pdfRenderer.openPage(i).use { p ->
+                    sizes.add(PageSize(p.width.toFloat(), p.height.toFloat()))
+                }
+            }
+            fileDescriptor = pfd
+            renderer = pdfRenderer
+            sourcePageSizes = sizes
+            isPdfLoaded = true
+            sizes
+        }
+    }
+
+    fun computeDisplaySizes(pages: List<PageEntry>): List<PageSize> {
+        val defaultPdfSize = sourcePageSizes.firstOrNull() ?: PageSize(595f, 842f)
+        return pages.mapIndexed { idx, entry ->
+            val base = if (entry.sourcePdfPageIndex != null) {
+                sourcePageSizes.getOrNull(entry.sourcePdfPageIndex) ?: defaultPdfSize
+            } else {
+                // Match the nearest preceding PDF page (or default PDF page size) so inserted blank pages
+                // are the exact same width & height as the surrounding PDF pages.
+                val prevPdfSize = (idx - 1 downTo 0)
+                    .firstNotNullOfOrNull { pIdx ->
+                        pages[pIdx].sourcePdfPageIndex?.let { src ->
+                            val s = sourcePageSizes.getOrNull(src)
+                            if (s != null && pages[pIdx].rotationDeg % 180 != 0) PageSize(s.height, s.width) else s
+                        }
+                    }
+                prevPdfSize ?: defaultPdfSize
+            }
+            if (entry.rotationDeg % 180 != 0) PageSize(base.height, base.width) else base
+        }
+    }
+
+    fun getCachedSourceBitmap(sourcePageIndex: Int): Bitmap? = pageCache.get(sourcePageIndex)?.bitmap
+
+    fun needsRender(sourcePageIndex: Int, desiredTier: Int): Boolean {
+        val entry = pageCache.get(sourcePageIndex) ?: return true
+        return entry.qualityTier < desiredTier
+    }
+
+    @Synchronized
+    fun renderSourcePageIfNeeded(sourcePageIndex: Int, desiredTier: Int = 1): Bitmap? {
+        val existing = pageCache.get(sourcePageIndex)
+        if (existing != null && existing.qualityTier >= desiredTier) return existing.bitmap
+        val r = renderer ?: return null
+        if (sourcePageIndex !in 0 until r.pageCount) return null
+
+        val renderScale = if (desiredTier >= 2) 3.0f else 1.7f
+        val maxW = if (desiredTier >= 2) 3200 else 2200
+        val maxH = if (desiredTier >= 2) 4400 else 3000
+
+        return r.openPage(sourcePageIndex).use { page ->
+            val bmpW = (page.width * renderScale).toInt().coerceIn(240, maxW)
+            val bmpH = (page.height * renderScale).toInt().coerceIn(240, maxH)
+            val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+            bmp.eraseColor(Color.WHITE)
+            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            pageCache.put(sourcePageIndex, CachedPageEntry(bmp, desiredTier))
+            bmp
+        }
+    }
+
+    @Synchronized
+    fun renderThumbnail(sourcePageIndex: Int): Bitmap? {
+        thumbCache.get(sourcePageIndex)?.let { return it }
+        val r = renderer ?: return null
+        if (sourcePageIndex !in 0 until r.pageCount) return null
+        return r.openPage(sourcePageIndex).use { page ->
+            val targetW = 140
+            val scale = targetW.toFloat() / page.width.coerceAtLeast(1)
+            val targetH = (page.height * scale).toInt().coerceIn(100, 240)
+            val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+            bmp.eraseColor(Color.WHITE)
+            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            thumbCache.put(sourcePageIndex, bmp)
+            bmp
+        }
+    }
+
+    @Synchronized
+    fun exportAnnotatedPdf(
+        outputUri: Uri,
+        pages: List<PageEntry>,
+        strokesByPage: Map<Int, List<VectorStroke>>,
+        objectsByPage: Map<Int, List<CanvasObject>>,
+        imageLoader: (String) -> Bitmap?,
+        darkModeForNotes: Boolean
+    ): Result<Unit> {
+        return runCatching {
+            val pdfDoc = buildAnnotatedPdfDocument(pages, strokesByPage, objectsByPage, imageLoader, darkModeForNotes)
+            try {
+                context.contentResolver.openOutputStream(outputUri)?.use { out -> pdfDoc.writeTo(out) }
+                    ?: error("Unable to write exported PDF")
+            } finally {
+                pdfDoc.close()
+            }
+        }
+    }
+
+    @Synchronized
+    fun exportAnnotatedPdfToFile(
+        outFile: File,
+        pages: List<PageEntry>,
+        strokesByPage: Map<Int, List<VectorStroke>>,
+        objectsByPage: Map<Int, List<CanvasObject>>,
+        imageLoader: (String) -> Bitmap?,
+        darkModeForNotes: Boolean
+    ): Result<File> {
+        return runCatching {
+            val pdfDoc = buildAnnotatedPdfDocument(pages, strokesByPage, objectsByPage, imageLoader, darkModeForNotes)
+            try {
+                FileOutputStream(outFile).use { out -> pdfDoc.writeTo(out) }
+            } finally {
+                pdfDoc.close()
+            }
+            outFile
+        }
+    }
+
+    /**
+     * Exports a standalone printable PDF of a page's Extra Notes scratchpad!
+     */
+    fun exportExtraNotesPdf(
+        outputUri: Uri,
+        extraPageCount: Int,
+        strokesByPage: Map<Int, List<VectorStroke>>,
+        template: PaperTemplate
+    ): Result<Unit> {
+        return runCatching {
+            val pdfDoc = PdfDocument()
+            try {
+                val w = 595
+                val h = 842
+                for (i in 0 until extraPageCount.coerceAtLeast(1)) {
+                    val pageInfo = PdfDocument.PageInfo.Builder(w, h, i + 1).create()
+                    val outPage = pdfDoc.startPage(pageInfo)
+                    val canvas = outPage.canvas
+                    StrokeRenderer.drawPaperTemplate(canvas, w.toFloat(), h.toFloat(), template, darkPaper = false)
+                    StrokeRenderer.drawStrokesLayered(canvas, strokesByPage[i].orEmpty(), invertForDarkPaper = false)
+                    pdfDoc.finishPage(outPage)
+                }
+                context.contentResolver.openOutputStream(outputUri)?.use { out -> pdfDoc.writeTo(out) }
+                    ?: error("Cannot write Extra Notes PDF")
+            } finally {
+                pdfDoc.close()
+            }
+        }
+    }
+
+    private fun buildAnnotatedPdfDocument(
+        pages: List<PageEntry>,
+        strokesByPage: Map<Int, List<VectorStroke>>,
+        objectsByPage: Map<Int, List<CanvasObject>>,
+        imageLoader: (String) -> Bitmap?,
+        darkModeForNotes: Boolean
+    ): PdfDocument {
+        val pdfDoc = PdfDocument()
+        val displaySizes = computeDisplaySizes(pages)
+
+        for (i in pages.indices) {
+            val entry = pages[i]
+            val size = displaySizes[i]
+            val pageStrokes = strokesByPage[i].orEmpty()
+            val pageObjs = objectsByPage[i].orEmpty()
+
+            val pageInfo = PdfDocument.PageInfo.Builder(size.width.toInt(), size.height.toInt(), i + 1).create()
+            val outPage = pdfDoc.startPage(pageInfo)
+            val canvas = outPage.canvas
+
+            val srcIdx = entry.sourcePdfPageIndex
+            if (isPdfLoaded && srcIdx != null && srcIdx in 0 until sourcePageCount) {
+                val exportBmp = renderer?.openPage(srcIdx)?.use { p ->
+                    val w = (p.width * 2f).toInt().coerceIn(300, 2800)
+                    val h = (p.height * 2f).toInt().coerceIn(300, 3800)
+                    Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+                        eraseColor(Color.WHITE)
+                        p.render(this, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                    }
+                }
+                if (exportBmp != null) {
+                    val rotated = if (entry.rotationDeg != 0) {
+                        val m = Matrix().apply { postRotate(entry.rotationDeg.toFloat()) }
+                        Bitmap.createBitmap(exportBmp, 0, 0, exportBmp.width, exportBmp.height, m, true).also {
+                            exportBmp.recycle()
+                        }
+                    } else exportBmp
+                    canvas.drawBitmap(rotated, null, RectF(0f, 0f, size.width, size.height), null)
+                    rotated.recycle()
+                }
+                StrokeRenderer.drawCanvasObjects(canvas, pageObjs, imageLoader, invertForDarkPaper = false)
+                StrokeRenderer.drawStrokesLayered(canvas, pageStrokes, invertForDarkPaper = false)
+            } else {
+                StrokeRenderer.drawPaperTemplate(canvas, size.width, size.height, entry.template, darkModeForNotes)
+                StrokeRenderer.drawCanvasObjects(canvas, pageObjs, imageLoader, invertForDarkPaper = darkModeForNotes)
+                StrokeRenderer.drawStrokesLayered(canvas, pageStrokes, invertForDarkPaper = darkModeForNotes)
+            }
+            pdfDoc.finishPage(outPage)
+        }
+        return pdfDoc
+    }
+
+    @Synchronized
+    fun close() {
+        pageCache.evictAll()
+        thumbCache.evictAll()
+        runCatching { renderer?.close() }
+        runCatching { fileDescriptor?.close() }
+        renderer = null
+        fileDescriptor = null
+        sourcePageSizes = emptyList()
+        isPdfLoaded = false
+    }
+}
