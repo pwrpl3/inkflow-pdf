@@ -76,8 +76,10 @@ data class FolderMeta(
  */
 data class PageEntry(
     val id: String = UUID.randomUUID().toString().take(8),
-    /** Original 0-based page index inside source.pdf, or null for an inserted blank/note page. */
+    /** Original 0-based page index inside source.pdf, or null for an inserted blank/photo page. */
     val sourcePdfPageIndex: Int? = null,
+    /** Saved photo filename in documents/<docId>/pages/ when this page is an inserted photo page. */
+    val imagePageFileName: String? = null,
     val rotationDeg: Int = 0, // 0, 90, 180, 270
     val template: PaperTemplate = PaperTemplate.DOTTED,
     val bookmarked: Boolean = false,

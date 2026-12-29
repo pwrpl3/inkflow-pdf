@@ -668,8 +668,11 @@ class InkCanvasView(context: Context) : View(context) {
 
             val entry = pageEntries.getOrNull(i)
             val srcPdfIdx = entry?.sourcePdfPageIndex
+            val imgPageName = entry?.imagePageFileName
             val isThisPagePdf = isPdfMode && srcPdfIdx != null
-            val invertInk = (darkMode && !isThisPagePdf) || (isThisPagePdf && pdfFilterMode == PdfFilterMode.NIGHT)
+            val isPhotoPage = imgPageName != null
+            val isLightSourcePage = isThisPagePdf || isPhotoPage
+            val invertInk = (darkMode && !isLightSourcePage) || (isLightSourcePage && pdfFilterMode == PdfFilterMode.NIGHT)
 
             // Sheet shadow
             canvas.drawRect(
@@ -701,6 +704,28 @@ class InkCanvasView(context: Context) : View(context) {
                     }
                 } else {
                     canvas.drawRect(0f, 0f, rect.width(), rect.height(), placeholderPaint)
+                }
+            } else if (imgPageName != null) {
+                canvas.drawRect(0f, 0f, rect.width(), rect.height(), placeholderPaint)
+                val photoBmp = imageLoader?.invoke(imgPageName)
+                if (photoBmp != null && !photoBmp.isRecycled) {
+                    canvas.save()
+                    val rot = (entry?.rotationDeg ?: 0) % 360
+                    if (rot != 0) {
+                        canvas.translate(rect.width() * 0.5f, rect.height() * 0.5f)
+                        canvas.rotate(rot.toFloat())
+                        canvas.translate(-rect.width() * 0.5f, -rect.height() * 0.5f)
+                    }
+                    val pad = 8f
+                    val availW = rect.width() - pad * 2f
+                    val availH = rect.height() - pad * 2f
+                    val sc = min(availW / photoBmp.width.coerceAtLeast(1), availH / photoBmp.height.coerceAtLeast(1))
+                    val dw = photoBmp.width * sc
+                    val dh = photoBmp.height * sc
+                    val l = (rect.width() - dw) * 0.5f
+                    val t = (rect.height() - dh) * 0.5f
+                    canvas.drawBitmap(photoBmp, null, RectF(l, t, l + dw, t + dh), pdfPaint)
+                    canvas.restore()
                 }
             } else {
                 StrokeRenderer.drawPaperTemplate(

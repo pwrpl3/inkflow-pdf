@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DarkMode
@@ -95,6 +96,7 @@ fun LibraryScreen(
     onOpenSettings: () -> Unit,
     onOpenDocument: (DocumentMeta) -> Unit,
     onImportPdf: (folderId: String?) -> Unit,
+    onPhotoToPdf: (folderId: String?) -> Unit,
     onCreateNote: (folderId: String?) -> Unit,
     onCreateFolder: (name: String, colorArgb: Int) -> Unit,
     onDeleteFolder: (FolderMeta) -> Unit,
@@ -347,24 +349,32 @@ fun LibraryScreen(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(18.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             ExtendedFloatingActionButton(
                 onClick = { onCreateNote(activeFolderId) },
                 containerColor = cardBg,
                 contentColor = textPrimary,
-                shape = RoundedCornerShape(16.dp),
-                icon = { Icon(Icons.AutoMirrored.Rounded.NoteAdd, contentDescription = null) },
-                text = { Text("New Note", fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }
+                shape = RoundedCornerShape(14.dp),
+                icon = { Icon(Icons.AutoMirrored.Rounded.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                text = { Text("Note", fontWeight = FontWeight.SemiBold, fontSize = 12.sp) }
+            )
+            ExtendedFloatingActionButton(
+                onClick = { onPhotoToPdf(activeFolderId) },
+                containerColor = Color(0xFF059669),
+                contentColor = Color.White,
+                shape = RoundedCornerShape(14.dp),
+                icon = { Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                text = { Text("Photo PDF", fontWeight = FontWeight.SemiBold, fontSize = 12.sp) }
             )
             ExtendedFloatingActionButton(
                 onClick = { onImportPdf(activeFolderId) },
                 containerColor = accent,
                 contentColor = Color.White,
-                shape = RoundedCornerShape(16.dp),
-                icon = { Icon(Icons.Rounded.FolderOpen, contentDescription = null) },
-                text = { Text("Import PDF", fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }
+                shape = RoundedCornerShape(14.dp),
+                icon = { Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                text = { Text("PDF", fontWeight = FontWeight.SemiBold, fontSize = 12.sp) }
             )
         }
     }

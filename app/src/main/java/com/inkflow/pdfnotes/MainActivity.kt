@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BorderColor
 import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Create
@@ -132,6 +133,7 @@ import com.inkflow.pdfnotes.storage.SettingsStore
 import com.inkflow.pdfnotes.ui.ExtraNotesOverlay
 import com.inkflow.pdfnotes.ui.LibraryScreen
 import com.inkflow.pdfnotes.ui.PageManagerOverlay
+import com.inkflow.pdfnotes.ui.PhotoToPdfStudio
 import com.inkflow.pdfnotes.ui.SettingsScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -242,6 +244,8 @@ fun InkFlowAppRoot(
     var activeDoc by remember { mutableStateOf<DocumentMeta?>(null) }
     var libraryRefreshKey by remember { mutableIntStateOf(0) }
     var pendingImportFolderId by remember { mutableStateOf<String?>(null) }
+    var photoStudioOpen by remember { mutableStateOf(false) }
+    var pendingPhotoFolderId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(appSettings.keepScreenAwake) {
         onKeepScreenAwakeChanged(appSettings.keepScreenAwake)
@@ -332,7 +336,33 @@ fun InkFlowAppRoot(
 
     MaterialTheme(colorScheme = if (appSettings.darkMode) darkColorScheme() else lightColorScheme()) {
         val doc = activeDoc
-        if (settingsOpen && doc == null) {
+        if (photoStudioOpen && doc == null) {
+            registerStylusKeyCallback(null)
+            BackHandler { photoStudioOpen = false }
+            PhotoToPdfStudio(
+                repo = repo,
+                darkMode = appSettings.darkMode,
+                isAddingToExistingPdf = false,
+                onCancel = { photoStudioOpen = false },
+                onComplete = { title, fitToA4, bitmaps ->
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            val result = repo.createPdfFromBitmaps(title, bitmaps, fitToA4, pendingPhotoFolderId)
+                            bitmaps.forEach { if (!it.isRecycled) it.recycle() }
+                            result
+                        }
+                        photoStudioOpen = false
+                        res.onSuccess { meta ->
+                            refreshLibrary()
+                            activeDoc = meta
+                            Toast.makeText(context, "Created \"${meta.title}\" (${meta.pageCount} pages)", Toast.LENGTH_SHORT).show()
+                        }.onFailure { err ->
+                            Toast.makeText(context, "Could not create PDF: ${err.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            )
+        } else if (settingsOpen && doc == null) {
             registerStylusKeyCallback(null)
             BackHandler { settingsOpen = false }
             SettingsScreen(
@@ -358,6 +388,10 @@ fun InkFlowAppRoot(
                 onImportPdf = { fldId ->
                     pendingImportFolderId = fldId
                     openPdfLauncher.launch(arrayOf("application/pdf"))
+                },
+                onPhotoToPdf = { fldId ->
+                    pendingPhotoFolderId = fldId
+                    photoStudioOpen = true
                 },
                 onCreateNote = { fldId ->
                     scope.launch {
@@ -480,6 +514,7 @@ private fun DocumentEditorScreen(
     var insertMenuOpen by remember { mutableStateOf(false) }
     var pageManagerOpen by remember { mutableStateOf(false) }
     var extraNotesPageIndex by remember { mutableStateOf<Int?>(null) }
+    var addPhotoPagesStudioOpen by remember { mutableStateOf(false) }
     var rulerVisible by remember { mutableStateOf(false) }
     var rulerAngle by remember { mutableFloatStateOf(0f) }
     var isDrawingActive by remember { mutableStateOf(false) }
@@ -630,7 +665,7 @@ private fun DocumentEditorScreen(
         }
     }
 
-    BackHandler(enabled = !pageManagerOpen && extraNotesPageIndex == null) { persistAndExit() }
+    BackHandler(enabled = !pageManagerOpen && extraNotesPageIndex == null && !addPhotoPagesStudioOpen) { persistAndExit() }
     DisposableEffect(Unit) { onDispose { pdfEngine.close() } }
 
     // Pick image to insert on current page
@@ -923,6 +958,14 @@ private fun DocumentEditorScreen(
                                         persistMetaPages(nextPages)
                                         canvasViewRef?.post { canvasViewRef?.scrollToPage(insertAt) }
                                         Toast.makeText(context, "Added Page ${insertAt + 1}", Toast.LENGTH_SHORT).show()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Rounded.CameraAlt, contentDescription = null) },
+                                    text = { Text("Add Photo Page(s)") },
+                                    onClick = {
+                                        insertMenuOpen = false
+                                        addPhotoPagesStudioOpen = true
                                     }
                                 )
                                 DropdownMenuItem(
@@ -1444,6 +1487,49 @@ private fun DocumentEditorScreen(
                     }
                 )
             }
+        }
+
+        // 6. Add Photo Page(s) Scanner Studio Overlay
+        if (addPhotoPagesStudioOpen) {
+            BackHandler { addPhotoPagesStudioOpen = false }
+            PhotoToPdfStudio(
+                repo = repo,
+                darkMode = darkMode,
+                isAddingToExistingPdf = true,
+                onCancel = { addPhotoPagesStudioOpen = false },
+                onComplete = { _, _, bitmaps ->
+                    scope.launch {
+                        val savedFiles = withContext(Dispatchers.IO) {
+                            bitmaps.map { bmp ->
+                                val name = repo.savePageBitmap(docMeta.id, bmp)
+                                if (!bmp.isRecycled) bmp.recycle()
+                                name
+                            }
+                        }
+                        if (savedFiles.isNotEmpty()) {
+                            val insertAt = (visiblePageIndex + 1).coerceIn(0, pages.size)
+                            val newEntries = savedFiles.map { fileName ->
+                                PageEntry(
+                                    sourcePdfPageIndex = null,
+                                    imagePageFileName = fileName,
+                                    template = PaperTemplate.BLANK
+                                )
+                            }
+                            val nextPages = pages.toMutableList().apply { addAll(insertAt, newEntries) }
+                            val count = newEntries.size
+                            strokesByPage = strokesByPage.mapKeys { (k, _) -> if (k >= insertAt) k + count else k }
+                            objectsByPage = objectsByPage.mapKeys { (k, _) -> if (k >= insertAt) k + count else k }
+                            autoSaveStrokesAsync(strokesByPage)
+                            autoSaveObjectsAsync(objectsByPage)
+                            persistMetaPages(nextPages)
+                            canvasViewRef?.post { canvasViewRef?.scrollToPage(insertAt) }
+                            val label = if (count == 1) "Added 1 photo page" else "Added $count photo pages"
+                            Toast.makeText(context, label, Toast.LENGTH_SHORT).show()
+                        }
+                        addPhotoPagesStudioOpen = false
+                    }
+                }
+            )
         }
     }
 

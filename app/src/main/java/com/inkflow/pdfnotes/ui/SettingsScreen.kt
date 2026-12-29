@@ -348,7 +348,7 @@ fun SettingsScreen(
             }
 
             Text(
-                text = "InkFlow PDF v1.4.0 · Local-First Vector PDF Annotator",
+                text = "InkFlow PDF v1.5.0 · Local-First Vector PDF Annotator",
                 color = textMuted,
                 fontSize = 12.sp,
                 modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 8.dp)

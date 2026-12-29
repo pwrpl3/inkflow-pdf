@@ -89,6 +89,122 @@ class DocumentRepository(private val context: Context) {
         return runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
     }
 
+    fun savePageBitmap(docId: String, bitmap: Bitmap): String {
+        val fileName = "page_${UUID.randomUUID().toString().take(8)}.jpg"
+        val dest = File(imagesDir(docId), fileName)
+        FileOutputStream(dest).use { out ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+        }
+        return fileName
+    }
+
+    fun createCameraCaptureFile(): File {
+        val dir = File(context.cacheDir, "camera").apply { if (!exists()) mkdirs() }
+        return File(dir, "scan_${System.currentTimeMillis()}.jpg")
+    }
+
+    /**
+     * Builds a real multi-page PDF document from edited/scanned photo Bitmaps and saves it
+     * permanently into the local InkFlow Library.
+     */
+    fun createPdfFromBitmaps(
+        title: String,
+        bitmaps: List<Bitmap>,
+        fitToA4: Boolean,
+        folderId: String? = null
+    ): Result<DocumentMeta> {
+        return runCatching {
+            if (bitmaps.isEmpty()) error("No photos to create PDF")
+            val id = "pdf_${UUID.randomUUID().toString().take(8)}"
+            val dir = docDir(id).apply { mkdirs() }
+            val destPdf = File(dir, "source.pdf")
+
+            val pdfDoc = android.graphics.pdf.PdfDocument()
+            try {
+                for (i in bitmaps.indices) {
+                    val bmp = bitmaps[i]
+                    val pageW: Int
+                    val pageH: Int
+                    val dstRect: RectF
+
+                    if (fitToA4) {
+                        // Uniform A4 point dimensions (portrait or landscape matching photo orientation, or uniform portrait A4 595x842)
+                        pageW = 595
+                        pageH = 842
+                        val margin = 12f
+                        val availW = pageW - margin * 2f
+                        val availH = pageH - margin * 2f
+                        val scale = minOf(availW / bmp.width.coerceAtLeast(1), availH / bmp.height.coerceAtLeast(1))
+                        val drawW = bmp.width * scale
+                        val drawH = bmp.height * scale
+                        val left = (pageW - drawW) * 0.5f
+                        val top = (pageH - drawH) * 0.5f
+                        dstRect = RectF(left, top, left + drawW, top + drawH)
+                    } else {
+                        // Match photo aspect ratio normalized to ~595pt width so strokes stay consistently sized
+                        val normScale = 595f / bmp.width.coerceAtLeast(1)
+                        pageW = 595
+                        pageH = (bmp.height * normScale).toInt().coerceIn(200, 1600)
+                        dstRect = RectF(0f, 0f, pageW.toFloat(), pageH.toFloat())
+                    }
+
+                    val pageInfo = android.graphics.pdf.PdfDocument.PageInfo.Builder(pageW, pageH, i + 1).create()
+                    val page = pdfDoc.startPage(pageInfo)
+                    page.canvas.drawColor(Color.WHITE)
+                    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+                    page.canvas.drawBitmap(bmp, null, dstRect, paint)
+                    pdfDoc.finishPage(page)
+                }
+
+                FileOutputStream(destPdf).use { out -> pdfDoc.writeTo(out) }
+            } finally {
+                pdfDoc.close()
+            }
+
+            // Generate crisp Library thumbnail from Page 1
+            val pfd = ParcelFileDescriptor.open(destPdf, ParcelFileDescriptor.MODE_READ_ONLY)
+            try {
+                PdfRenderer(pfd).use { renderer ->
+                    if (renderer.pageCount > 0) {
+                        renderer.openPage(0).use { p ->
+                            saveThumbnailBitmap(
+                                docId = id,
+                                pageWidth = p.width.toFloat(),
+                                pageHeight = p.height.toFloat(),
+                                pdfPage = p,
+                                strokes = emptyList(),
+                                template = PaperTemplate.BLANK
+                            )
+                        }
+                    }
+                }
+            } finally {
+                pfd.close()
+            }
+
+            val cleanTitle = title.trim().ifEmpty { "Scanned PDF" }
+            val pages = List(bitmaps.size) { idx ->
+                PageEntry(id = "p_$idx", sourcePdfPageIndex = idx, template = PaperTemplate.BLANK)
+            }
+            val now = System.currentTimeMillis()
+            val meta = DocumentMeta(
+                id = id,
+                title = cleanTitle,
+                isPdf = true,
+                pageCount = bitmaps.size,
+                template = PaperTemplate.BLANK,
+                folderId = folderId,
+                pinned = false,
+                lastPageIndex = 0,
+                pages = pages,
+                createdAt = now,
+                updatedAt = now
+            )
+            writeMeta(meta)
+            meta
+        }
+    }
+
     // --- Folders ---
 
     fun listFolders(): List<FolderMeta> {
@@ -614,6 +730,7 @@ class DocumentRepository(private val context: Context) {
             pagesArr.put(JSONObject().apply {
                 put("id", p.id)
                 put("src", p.sourcePdfPageIndex ?: JSONObject.NULL)
+                put("imgPage", p.imagePageFileName ?: JSONObject.NULL)
                 put("rot", p.rotationDeg)
                 put("tpl", p.template.name)
                 put("bm", p.bookmarked)
@@ -652,6 +769,7 @@ class DocumentRepository(private val context: Context) {
                     PageEntry(
                         id = po.optString("id", "p_$i"),
                         sourcePdfPageIndex = if (po.isNull("src")) null else po.optInt("src", -1).takeIf { it >= 0 },
+                        imagePageFileName = if (po.isNull("imgPage")) null else po.optString("imgPage", "").ifEmpty { null },
                         rotationDeg = po.optInt("rot", 0),
                         template = runCatching { PaperTemplate.valueOf(po.optString("tpl", tpl.name)) }
                             .getOrDefault(tpl),

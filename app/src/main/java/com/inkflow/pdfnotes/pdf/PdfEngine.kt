@@ -227,6 +227,7 @@ class PdfEngine(private val context: Context) {
             val canvas = outPage.canvas
 
             val srcIdx = entry.sourcePdfPageIndex
+            val imgPageName = entry.imagePageFileName
             if (isPdfLoaded && srcIdx != null && srcIdx in 0 until sourcePageCount) {
                 val exportBmp = renderer?.openPage(srcIdx)?.use { p ->
                     val w = (p.width * 2f).toInt().coerceIn(300, 2800)
@@ -245,6 +246,30 @@ class PdfEngine(private val context: Context) {
                     } else exportBmp
                     canvas.drawBitmap(rotated, null, RectF(0f, 0f, size.width, size.height), null)
                     rotated.recycle()
+                }
+                StrokeRenderer.drawCanvasObjects(canvas, pageObjs, imageLoader, invertForDarkPaper = false)
+                StrokeRenderer.drawStrokesLayered(canvas, pageStrokes, invertForDarkPaper = false)
+            } else if (imgPageName != null) {
+                canvas.drawColor(Color.WHITE)
+                val photoBmp = imageLoader(imgPageName)
+                if (photoBmp != null && !photoBmp.isRecycled) {
+                    canvas.save()
+                    if (entry.rotationDeg != 0) {
+                        canvas.translate(size.width * 0.5f, size.height * 0.5f)
+                        canvas.rotate(entry.rotationDeg.toFloat())
+                        canvas.translate(-size.width * 0.5f, -size.height * 0.5f)
+                    }
+                    val pad = 8f
+                    val availW = size.width - pad * 2f
+                    val availH = size.height - pad * 2f
+                    val scale = minOf(availW / photoBmp.width.coerceAtLeast(1), availH / photoBmp.height.coerceAtLeast(1))
+                    val dw = photoBmp.width * scale
+                    val dh = photoBmp.height * scale
+                    val left = (size.width - dw) * 0.5f
+                    val top = (size.height - dh) * 0.5f
+                    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+                    canvas.drawBitmap(photoBmp, null, RectF(left, top, left + dw, top + dh), paint)
+                    canvas.restore()
                 }
                 StrokeRenderer.drawCanvasObjects(canvas, pageObjs, imageLoader, invertForDarkPaper = false)
                 StrokeRenderer.drawStrokesLayered(canvas, pageStrokes, invertForDarkPaper = false)
