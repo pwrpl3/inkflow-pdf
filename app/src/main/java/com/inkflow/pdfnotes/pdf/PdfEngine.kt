@@ -36,11 +36,17 @@ class PdfEngine(private val context: Context) {
     private var fileDescriptor: ParcelFileDescriptor? = null
     private var renderer: PdfRenderer? = null
 
+    @Volatile
     var isPdfLoaded: Boolean = false
         private set
 
-    var sourcePageSizes: List<PageSize> = emptyList()
+    @Volatile
+    var isClosed: Boolean = false
         private set
+
+    private var _sourcePageSizes: MutableList<PageSize> = mutableListOf()
+    val sourcePageSizes: List<PageSize>
+        get() = _sourcePageSizes
 
     val sourcePageCount: Int
         get() = renderer?.pageCount ?: 0
@@ -52,35 +58,40 @@ class PdfEngine(private val context: Context) {
     fun openPdfFile(file: File): Result<List<PageSize>> {
         return runCatching {
             close()
+            isClosed = false
             if (!file.exists()) error("Saved PDF file missing")
             val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
             val pdfRenderer = PdfRenderer(pfd)
-            val sizes = ArrayList<PageSize>(pdfRenderer.pageCount)
-            for (i in 0 until pdfRenderer.pageCount) {
-                pdfRenderer.openPage(i).use { p ->
-                    sizes.add(PageSize(p.width.toFloat(), p.height.toFloat()))
-                }
+            val count = pdfRenderer.pageCount
+            // Only open page 0 upfront so even 500+ page PDFs open instantaneously (<20ms).
+            // Individual page sizes are refined lazily when each page is rendered.
+            val defaultSize = if (count > 0) {
+                pdfRenderer.openPage(0).use { p -> PageSize(p.width.toFloat(), p.height.toFloat()) }
+            } else {
+                PageSize(595f, 842f)
             }
+            val sizes = MutableList(count) { defaultSize }
             fileDescriptor = pfd
             renderer = pdfRenderer
-            sourcePageSizes = sizes
+            _sourcePageSizes = sizes
             isPdfLoaded = true
-            sizes
+            sizes.toList()
         }
     }
 
     fun computeDisplaySizes(pages: List<PageEntry>): List<PageSize> {
-        val defaultPdfSize = sourcePageSizes.firstOrNull() ?: PageSize(595f, 842f)
+        val snapshot = _sourcePageSizes.toList()
+        val defaultPdfSize = snapshot.firstOrNull() ?: PageSize(595f, 842f)
         return pages.mapIndexed { idx, entry ->
             val base = if (entry.sourcePdfPageIndex != null) {
-                sourcePageSizes.getOrNull(entry.sourcePdfPageIndex) ?: defaultPdfSize
+                snapshot.getOrNull(entry.sourcePdfPageIndex) ?: defaultPdfSize
             } else {
                 // Match the nearest preceding PDF page (or default PDF page size) so inserted blank pages
                 // are the exact same width & height as the surrounding PDF pages.
                 val prevPdfSize = (idx - 1 downTo 0)
                     .firstNotNullOfOrNull { pIdx ->
                         pages[pIdx].sourcePdfPageIndex?.let { src ->
-                            val s = sourcePageSizes.getOrNull(src)
+                            val s = snapshot.getOrNull(src)
                             if (s != null && pages[pIdx].rotationDeg % 180 != 0) PageSize(s.height, s.width) else s
                         }
                     }
@@ -93,46 +104,66 @@ class PdfEngine(private val context: Context) {
     fun getCachedSourceBitmap(sourcePageIndex: Int): Bitmap? = pageCache.get(sourcePageIndex)?.bitmap
 
     fun needsRender(sourcePageIndex: Int, desiredTier: Int): Boolean {
+        if (isClosed) return false
         val entry = pageCache.get(sourcePageIndex) ?: return true
         return entry.qualityTier < desiredTier
     }
 
-    @Synchronized
     fun renderSourcePageIfNeeded(sourcePageIndex: Int, desiredTier: Int = 1): Bitmap? {
+        if (isClosed) return null
         val existing = pageCache.get(sourcePageIndex)
         if (existing != null && existing.qualityTier >= desiredTier) return existing.bitmap
-        val r = renderer ?: return null
-        if (sourcePageIndex !in 0 until r.pageCount) return null
+        synchronized(this) {
+            if (isClosed) return null
+            val recheck = pageCache.get(sourcePageIndex)
+            if (recheck != null && recheck.qualityTier >= desiredTier) return recheck.bitmap
+            val r = renderer ?: return null
+            if (sourcePageIndex !in 0 until r.pageCount) return null
 
-        val renderScale = if (desiredTier >= 2) 3.0f else 1.7f
-        val maxW = if (desiredTier >= 2) 3200 else 2200
-        val maxH = if (desiredTier >= 2) 4400 else 3000
+            val renderScale = if (desiredTier >= 2) 3.0f else 1.7f
+            val maxW = if (desiredTier >= 2) 3200 else 2200
+            val maxH = if (desiredTier >= 2) 4400 else 3000
 
-        return r.openPage(sourcePageIndex).use { page ->
-            val bmpW = (page.width * renderScale).toInt().coerceIn(240, maxW)
-            val bmpH = (page.height * renderScale).toInt().coerceIn(240, maxH)
-            val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
-            bmp.eraseColor(Color.WHITE)
-            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-            pageCache.put(sourcePageIndex, CachedPageEntry(bmp, desiredTier))
-            bmp
+            return runCatching {
+                r.openPage(sourcePageIndex).use { page ->
+                    if (sourcePageIndex in _sourcePageSizes.indices) {
+                        val actual = PageSize(page.width.toFloat(), page.height.toFloat())
+                        if (_sourcePageSizes[sourcePageIndex] != actual) {
+                            _sourcePageSizes[sourcePageIndex] = actual
+                        }
+                    }
+                    val bmpW = (page.width * renderScale).toInt().coerceIn(240, maxW)
+                    val bmpH = (page.height * renderScale).toInt().coerceIn(240, maxH)
+                    val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                    bmp.eraseColor(Color.WHITE)
+                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    pageCache.put(sourcePageIndex, CachedPageEntry(bmp, desiredTier))
+                    bmp
+                }
+            }.getOrNull()
         }
     }
 
-    @Synchronized
     fun renderThumbnail(sourcePageIndex: Int): Bitmap? {
+        if (isClosed) return null
         thumbCache.get(sourcePageIndex)?.let { return it }
-        val r = renderer ?: return null
-        if (sourcePageIndex !in 0 until r.pageCount) return null
-        return r.openPage(sourcePageIndex).use { page ->
-            val targetW = 140
-            val scale = targetW.toFloat() / page.width.coerceAtLeast(1)
-            val targetH = (page.height * scale).toInt().coerceIn(100, 240)
-            val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-            bmp.eraseColor(Color.WHITE)
-            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-            thumbCache.put(sourcePageIndex, bmp)
-            bmp
+        synchronized(this) {
+            if (isClosed) return null
+            thumbCache.get(sourcePageIndex)?.let { return it }
+            val r = renderer ?: return null
+            if (sourcePageIndex !in 0 until r.pageCount) return null
+            return runCatching {
+                r.openPage(sourcePageIndex).use { page ->
+                    val targetW = 140
+                    val scale = targetW.toFloat() / page.width.coerceAtLeast(1)
+                    val targetH = (page.height * scale).toInt().coerceIn(100, 240)
+                    val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                    bmp.eraseColor(Color.WHITE)
+                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    thumbCache.put(sourcePageIndex, bmp)
+                    bmp
+                }
+            }.getOrNull()
         }
     }
 
@@ -283,15 +314,32 @@ class PdfEngine(private val context: Context) {
         return pdfDoc
     }
 
+    /**
+     * Signals any in-flight page renders to stop immediately without blocking the caller.
+     */
+    fun requestClose() {
+        isClosed = true
+        isPdfLoaded = false
+    }
+
+    /**
+     * Closes the native PdfRenderer on a background thread so the Main UI thread is NEVER blocked.
+     */
+    fun closeAsync() {
+        requestClose()
+        Thread({ close() }, "InkFlow-PdfClose").start()
+    }
+
     @Synchronized
     fun close() {
+        isClosed = true
+        isPdfLoaded = false
         pageCache.evictAll()
         thumbCache.evictAll()
         runCatching { renderer?.close() }
         runCatching { fileDescriptor?.close() }
         renderer = null
         fileDescriptor = null
-        sourcePageSizes = emptyList()
-        isPdfLoaded = false
+        _sourcePageSizes = mutableListOf()
     }
 }

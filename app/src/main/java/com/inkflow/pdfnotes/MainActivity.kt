@@ -135,7 +135,12 @@ import com.inkflow.pdfnotes.ui.LibraryScreen
 import com.inkflow.pdfnotes.ui.PageManagerOverlay
 import com.inkflow.pdfnotes.ui.PhotoToPdfStudio
 import com.inkflow.pdfnotes.ui.SettingsScreen
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -456,6 +461,9 @@ fun InkFlowAppRoot(
                 onClose = {
                     activeDoc = null
                     refreshLibrary()
+                },
+                onBackgroundSaveComplete = {
+                    refreshLibrary()
                 }
             )
         }
@@ -469,7 +477,8 @@ private fun DocumentEditorScreen(
     appSettings: AppSettings,
     onUpdateSettings: (AppSettings) -> Unit,
     registerStylusKeyCallback: ((() -> Unit)?) -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onBackgroundSaveComplete: () -> Unit
 ) {
     val darkMode = appSettings.darkMode
     val context = LocalContext.current
@@ -647,26 +656,51 @@ private fun DocumentEditorScreen(
         }
     }
 
+    val renderJobHolder = remember { arrayOfNulls<Job>(1) }
+    val pageSaveJobHolder = remember { arrayOfNulls<Job>(1) }
+    var isExiting by remember { mutableStateOf(false) }
+
     fun persistAndExit() {
+        if (isExiting) return
+        isExiting = true
+        renderJobHolder[0]?.cancel()
+        pageSaveJobHolder[0]?.cancel()
+        // Signal PdfEngine to abort any in-flight page renders immediately (lock-free)
+        pdfEngine.requestClose()
+
         val snapStrokes = strokesByPage
         val snapObjects = objectsByPage
         val snapMeta = docMeta.copy(pages = pages, pageCount = pages.size, lastPageIndex = visiblePageIndex)
-        scope.launch {
-            withContext(Dispatchers.IO) {
+        val cachedBitmaps = imageCache.values.toList()
+        imageCache.clear()
+
+        // Exit to Library IMMEDIATELY so the UI never freezes or ANRs on large PDFs
+        onClose()
+
+        // Persist strokes, objects, meta, close PdfRenderer, and refresh thumbnail on background IO
+        CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
+            runCatching {
                 repo.saveStrokes(snapMeta.id, snapStrokes)
                 repo.saveObjects(snapMeta.id, snapObjects)
                 repo.updateMeta(snapMeta)
+                pdfEngine.close()
+                cachedBitmaps.forEach { if (!it.isRecycled) it.recycle() }
                 repo.regenerateThumbnail(snapMeta, snapStrokes[0].orEmpty())
             }
-            pdfEngine.close()
-            imageCache.values.forEach { if (!it.isRecycled) it.recycle() }
-            imageCache.clear()
-            onClose()
+            withContext(Dispatchers.Main) {
+                onBackgroundSaveComplete()
+            }
         }
     }
 
     BackHandler(enabled = !pageManagerOpen && extraNotesPageIndex == null && !addPhotoPagesStudioOpen) { persistAndExit() }
-    DisposableEffect(Unit) { onDispose { pdfEngine.close() } }
+    DisposableEffect(Unit) {
+        onDispose {
+            renderJobHolder[0]?.cancel()
+            pageSaveJobHolder[0]?.cancel()
+            pdfEngine.closeAsync()
+        }
+    }
 
     // Pick image to insert on current page
     val pickImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -785,20 +819,27 @@ private fun DocumentEditorScreen(
                 view.bitmapProvider = { srcIdx -> pdfEngine.getCachedSourceBitmap(srcIdx) }
                 view.imageLoader = { fileName -> loadImageCached(fileName) }
                 view.onRequestPages = { range, tier ->
-                    if (docMeta.isPdf) {
-                        scope.launch(Dispatchers.IO) {
+                    if (docMeta.isPdf && !isExiting && !pdfEngine.isClosed) {
+                        renderJobHolder[0]?.cancel()
+                        val pagesSnapshot = pages
+                        renderJobHolder[0] = scope.launch(Dispatchers.IO) {
                             var loadedAny = false
                             for (p in range) {
-                                val src = pages.getOrNull(p)?.sourcePdfPageIndex ?: continue
+                                if (!isActive || pdfEngine.isClosed) break
+                                val src = pagesSnapshot.getOrNull(p)?.sourcePdfPageIndex ?: continue
                                 if (pdfEngine.needsRender(src, tier)) {
                                     pdfEngine.renderSourcePageIfNeeded(src, tier)
                                     loadedAny = true
                                 }
                             }
-                            if (loadedAny) {
+                            if (loadedAny && isActive && !pdfEngine.isClosed) {
+                                val updatedSizes = pdfEngine.computeDisplaySizes(pagesSnapshot)
                                 withContext(Dispatchers.Main) {
-                                    renderTick++
-                                    view.invalidate()
+                                    if (!isExiting && !pdfEngine.isClosed) {
+                                        if (updatedSizes != pageSizes) pageSizes = updatedSizes
+                                        renderTick++
+                                        view.invalidate()
+                                    }
                                 }
                             }
                         }
@@ -806,7 +847,13 @@ private fun DocumentEditorScreen(
                 }
                 view.onCurrentPageChanged = { idx ->
                     visiblePageIndex = idx
-                    scope.launch(Dispatchers.IO) { repo.saveLastPageIndex(docMeta.id, idx) }
+                    pageSaveJobHolder[0]?.cancel()
+                    pageSaveJobHolder[0] = scope.launch(Dispatchers.IO) {
+                        delay(500L)
+                        if (isActive && !isExiting) {
+                            repo.saveLastPageIndex(docMeta.id, idx)
+                        }
+                    }
                 }
                 view.onCommitCommand = { commitCommand(it) }
                 view.onObjectMoved = { pIdx, updatedObj ->
