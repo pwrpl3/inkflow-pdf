@@ -1,5 +1,6 @@
 package com.inkflow.pdfnotes
 
+import android.content.ClipData
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
@@ -72,6 +73,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -529,6 +531,12 @@ private fun DocumentEditorScreen(
     var isDrawingActive by remember { mutableStateOf(false) }
     var selectionCount by remember { mutableIntStateOf(0) }
     var isExporting by remember { mutableStateOf(false) }
+    var exportCurrentPage by remember { mutableIntStateOf(0) }
+    var exportTotalPages by remember { mutableIntStateOf(0) }
+    var exportActionLabel by remember { mutableStateOf("Exporting PDF") }
+    var pendingExportScopeMode by remember { mutableStateOf<String?>(null) } // "share" or "save"
+    var pendingSaveIndices by remember { mutableStateOf<List<Int>>(emptyList()) }
+    val exportCancelFlag = remember { booleanArrayOf(false) }
     var historyTick by remember { mutableIntStateOf(0) }
     var renderTick by remember { mutableIntStateOf(0) }
 
@@ -540,7 +548,7 @@ private fun DocumentEditorScreen(
 
     var canvasViewRef by remember { mutableStateOf<InkCanvasView?>(null) }
 
-    fun loadImageCached(fileName: String): Bitmap? {
+    fun loadImageCached(fileName: String): Bitmap? = synchronized(imageCache) {
         imageCache[fileName]?.let { if (!it.isRecycled) return it }
         val bmp = repo.loadImageBitmap(docMeta.id, fileName) ?: return null
         imageCache[fileName] = bmp
@@ -732,42 +740,134 @@ private fun DocumentEditorScreen(
         }
     }
 
+    fun sanitizedExportFileName(suffix: String = "_annotated.pdf"): String {
+        val clean = docMeta.title
+            .replace(Regex("[^a-zA-Z0-9._\\-\\s]"), "_")
+            .trim()
+            .take(64)
+            .ifBlank { "InkFlow_Document" }
+        return "$clean$suffix"
+    }
+
     val exportPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         if (uri != null) {
-            isExporting = true
             val snapS = strokesByPage; val snapO = objectsByPage; val snapP = pages; val meta = docMeta
+            val chosenIndices = pendingSaveIndices.ifEmpty { snapP.indices.toList() }
+            exportCancelFlag[0] = false
+            exportActionLabel = "Saving PDF"
+            exportCurrentPage = 0
+            exportTotalPages = chosenIndices.size
+            isExporting = true
             scope.launch {
                 val res = withContext(Dispatchers.IO) {
-                    pdfEngine.exportAnnotatedPdf(uri, snapP, snapS, snapO, { loadImageCached(it) }, darkMode && !meta.isPdf)
+                    val srcPdf = if (meta.isPdf) repo.pdfFile(meta.id) else null
+                    pdfEngine.exportAnnotatedPdf(
+                        outputUri = uri,
+                        pages = snapP,
+                        strokesByPage = snapS,
+                        objectsByPage = snapO,
+                        imageLoader = { loadImageCached(it) },
+                        darkModeForNotes = darkMode && !meta.isPdf,
+                        sourcePdfFileOverride = srcPdf,
+                        pageIndicesToExport = chosenIndices,
+                        isCancelled = { exportCancelFlag[0] },
+                        onProgress = { cur, tot ->
+                            scope.launch(Dispatchers.Main) {
+                                exportCurrentPage = cur
+                                exportTotalPages = tot
+                            }
+                        }
+                    )
                 }
                 isExporting = false
-                res.onSuccess { Toast.makeText(context, "Annotated PDF exported!", Toast.LENGTH_SHORT).show() }
-                    .onFailure { err -> Toast.makeText(context, "Export failed: ${err.message}", Toast.LENGTH_LONG).show() }
+                if (exportCancelFlag[0]) {
+                    Toast.makeText(context, "Export cancelled", Toast.LENGTH_SHORT).show()
+                } else {
+                    res.onSuccess {
+                        Toast.makeText(context, "Saved PDF (${chosenIndices.size} pages)!", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(context, "Export failed: ${err.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
             }
         }
     }
 
-    fun shareAnnotatedPdf() {
-        if (isExporting) return
-        isExporting = true
+    fun startShareWithIndices(chosenIndices: List<Int>) {
+        if (isExporting || chosenIndices.isEmpty()) return
         val snapS = strokesByPage; val snapO = objectsByPage; val snapP = pages; val meta = docMeta
+        exportCancelFlag[0] = false
+        exportActionLabel = "Preparing PDF to Share"
+        exportCurrentPage = 0
+        exportTotalPages = chosenIndices.size
+        isExporting = true
         scope.launch {
             val res = withContext(Dispatchers.IO) {
                 val file = repo.prepareShareFile(meta.title)
-                pdfEngine.exportAnnotatedPdfToFile(file, snapP, snapS, snapO, { loadImageCached(it) }, darkMode && !meta.isPdf)
+                val srcPdf = if (meta.isPdf) repo.pdfFile(meta.id) else null
+                pdfEngine.exportAnnotatedPdfToFile(
+                    outFile = file,
+                    pages = snapP,
+                    strokesByPage = snapS,
+                    objectsByPage = snapO,
+                    imageLoader = { loadImageCached(it) },
+                    darkModeForNotes = darkMode && !meta.isPdf,
+                    sourcePdfFileOverride = srcPdf,
+                    pageIndicesToExport = chosenIndices,
+                    isCancelled = { exportCancelFlag[0] },
+                    onProgress = { cur, tot ->
+                        scope.launch(Dispatchers.Main) {
+                            exportCurrentPage = cur
+                            exportTotalPages = tot
+                        }
+                    }
+                )
             }
             isExporting = false
+            if (exportCancelFlag[0]) {
+                Toast.makeText(context, "Share cancelled", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
             res.onSuccess { file ->
-                val shareUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                    type = "application/pdf"
-                    putExtra(Intent.EXTRA_STREAM, shareUri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                runCatching {
+                    val shareUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                    val displayName = sanitizedExportFileName()
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/pdf"
+                        putExtra(Intent.EXTRA_STREAM, shareUri)
+                        putExtra(Intent.EXTRA_SUBJECT, displayName)
+                        clipData = ClipData.newRawUri(displayName, shareUri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val chooser = Intent.createChooser(shareIntent, "Share Annotated PDF").apply {
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(chooser)
+                }.onFailure { err ->
+                    Toast.makeText(context, "Could not open share sheet: ${err.message}", Toast.LENGTH_LONG).show()
                 }
-                context.startActivity(Intent.createChooser(shareIntent, "Share Annotated PDF"))
             }.onFailure { err ->
                 Toast.makeText(context, "Share failed: ${err.message}", Toast.LENGTH_LONG).show()
             }
+        }
+    }
+
+    fun requestSharePdf() {
+        if (isExporting) return
+        if (pages.size > 20) {
+            pendingExportScopeMode = "share"
+        } else {
+            startShareWithIndices(pages.indices.toList())
+        }
+    }
+
+    fun requestSavePdf() {
+        if (isExporting) return
+        if (pages.size > 20) {
+            pendingExportScopeMode = "save"
+        } else {
+            pendingSaveIndices = pages.indices.toList()
+            exportPdfLauncher.launch(sanitizedExportFileName())
         }
     }
 
@@ -926,12 +1026,12 @@ private fun DocumentEditorScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.width(74.dp)
                         )
-                        IconButton(enabled = !isExporting, onClick = { shareAnnotatedPdf() }, modifier = Modifier.size(32.dp)) {
+                        IconButton(enabled = !isExporting, onClick = { requestSharePdf() }, modifier = Modifier.size(32.dp)) {
                             Icon(Icons.Rounded.Share, contentDescription = "Share PDF", tint = accentColor, modifier = Modifier.size(17.dp))
                         }
                         IconButton(
                             enabled = !isExporting,
-                            onClick = { exportPdfLauncher.launch("${docMeta.title}_annotated.pdf") },
+                            onClick = { requestSavePdf() },
                             modifier = Modifier.size(32.dp)
                         ) {
                             Icon(Icons.Rounded.SaveAlt, contentDescription = "Export PDF", tint = textColor, modifier = Modifier.size(17.dp))
@@ -1672,6 +1772,114 @@ private fun DocumentEditorScreen(
                         }) { Text("Delete", color = Color(0xFFDC2626)) }
                     }
                     TextButton(onClick = { editingObjectDialog = null }) { Text("Cancel") }
+                }
+            }
+        )
+    }
+
+    // Large-PDF Export / Share Scope Picker (All Pages vs Annotated Only vs Current Page)
+    pendingExportScopeMode?.let { mode ->
+        val isShare = mode == "share"
+        val annotatedIndices = remember(pages, strokesByPage, objectsByPage) {
+            pages.indices.filter { idx ->
+                !strokesByPage[idx].isNullOrEmpty() ||
+                    !objectsByPage[idx].isNullOrEmpty() ||
+                    pages[idx].sourcePdfPageIndex == null
+            }
+        }
+        fun launchChoice(indices: List<Int>, suffix: String) {
+            pendingExportScopeMode = null
+            if (isShare) {
+                startShareWithIndices(indices)
+            } else {
+                pendingSaveIndices = indices
+                exportPdfLauncher.launch(sanitizedExportFileName(suffix))
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { pendingExportScopeMode = null },
+            title = { Text(if (isShare) "Share Large PDF" else "Save Large PDF") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "This document has ${pages.size} pages. Choose which pages to ${if (isShare) "share" else "save"}:",
+                        fontSize = 13.sp
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = accentColor.copy(alpha = 0.12f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { launchChoice(pages.indices.toList(), "_annotated.pdf") }
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text("All ${pages.size} Pages", fontWeight = FontWeight.SemiBold, color = accentColor, fontSize = 14.sp)
+                            Text("Streams every page with annotations (compact & memory-safe)", fontSize = 11.5.sp)
+                        }
+                    }
+                    if (annotatedIndices.isNotEmpty() && annotatedIndices.size < pages.size) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = borderColor,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { launchChoice(annotatedIndices, "_notes_only.pdf") }
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text("Annotated Pages Only (${annotatedIndices.size})", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text("Only pages where you drew, typed, or added pages — fastest", fontSize = 11.5.sp)
+                            }
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = borderColor,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { launchChoice(listOf(visiblePageIndex), "_page${visiblePageIndex + 1}.pdf") }
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text("Current Page Only (Page ${visiblePageIndex + 1})", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text("Instant single-page PDF", fontSize = 11.5.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { pendingExportScopeMode = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Live Streaming Export / Share Progress Dialog
+    if (isExporting) {
+        val total = exportTotalPages.coerceAtLeast(1)
+        val cur = exportCurrentPage.coerceIn(0, total)
+        val progress = cur.toFloat() / total.toFloat()
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text(exportActionLabel) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (cur == 0) "Starting export ($total pages)..." else "Processing page $cur of $total...",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { exportCancelFlag[0] = true }) {
+                    Text("Cancel", color = Color(0xFFDC2626))
                 }
             }
         )

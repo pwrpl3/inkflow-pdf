@@ -35,6 +35,7 @@ class PdfEngine(private val context: Context) {
 
     private var fileDescriptor: ParcelFileDescriptor? = null
     private var renderer: PdfRenderer? = null
+    private var sourceFile: File? = null
 
     @Volatile
     var isPdfLoaded: Boolean = false
@@ -73,6 +74,7 @@ class PdfEngine(private val context: Context) {
             val sizes = MutableList(count) { defaultSize }
             fileDescriptor = pfd
             renderer = pdfRenderer
+            sourceFile = file
             _sourcePageSizes = sizes
             isPdfLoaded = true
             sizes.toList()
@@ -167,41 +169,124 @@ class PdfEngine(private val context: Context) {
         }
     }
 
-    @Synchronized
     fun exportAnnotatedPdf(
         outputUri: Uri,
         pages: List<PageEntry>,
         strokesByPage: Map<Int, List<VectorStroke>>,
         objectsByPage: Map<Int, List<CanvasObject>>,
         imageLoader: (String) -> Bitmap?,
-        darkModeForNotes: Boolean
+        darkModeForNotes: Boolean,
+        sourcePdfFileOverride: File? = null,
+        pageIndicesToExport: List<Int> = pages.indices.toList(),
+        isCancelled: () -> Boolean = { false },
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
     ): Result<Unit> {
         return runCatching {
-            val pdfDoc = buildAnnotatedPdfDocument(pages, strokesByPage, objectsByPage, imageLoader, darkModeForNotes)
-            try {
-                context.contentResolver.openOutputStream(outputUri)?.use { out -> pdfDoc.writeTo(out) }
-                    ?: error("Unable to write exported PDF")
-            } finally {
-                pdfDoc.close()
-            }
+            val indices = pageIndicesToExport.filter { it in pages.indices }
+            if (indices.isEmpty()) error("No pages to export")
+            val pdfSource = sourcePdfFileOverride ?: sourceFile
+            val hasPdfOrPhoto = (pdfSource != null && pdfSource.exists()) ||
+                indices.any { pages[it].imagePageFileName != null }
+
+            context.contentResolver.openOutputStream(outputUri)?.use { out ->
+                if (hasPdfOrPhoto || indices.size > 15) {
+                    FastPdfExporter.exportStreamingPdf(
+                        outputStream = out,
+                        sourcePdfFile = pdfSource,
+                        pages = pages,
+                        pageIndicesToExport = indices,
+                        displaySizes = computeDisplaySizes(pages),
+                        strokesByPage = strokesByPage,
+                        objectsByPage = objectsByPage,
+                        imageLoader = imageLoader,
+                        darkModeForNotes = darkModeForNotes,
+                        isCancelled = isCancelled,
+                        onProgress = onProgress
+                    )
+                } else {
+                    val subPages = indices.map { pages[it] }
+                    val subStrokes = indices.mapIndexedNotNull { newIdx, oldIdx ->
+                        strokesByPage[oldIdx]?.let { newIdx to it }
+                    }.toMap()
+                    val subObjects = indices.mapIndexedNotNull { newIdx, oldIdx ->
+                        objectsByPage[oldIdx]?.let { newIdx to it }
+                    }.toMap()
+                    onProgress(1, subPages.size)
+                    val pdfDoc = buildAnnotatedPdfDocument(subPages, subStrokes, subObjects, imageLoader, darkModeForNotes)
+                    try {
+                        pdfDoc.writeTo(out)
+                        onProgress(subPages.size, subPages.size)
+                    } finally {
+                        pdfDoc.close()
+                    }
+                }
+            } ?: error("Unable to write exported PDF")
         }
     }
 
-    @Synchronized
     fun exportAnnotatedPdfToFile(
         outFile: File,
         pages: List<PageEntry>,
         strokesByPage: Map<Int, List<VectorStroke>>,
         objectsByPage: Map<Int, List<CanvasObject>>,
         imageLoader: (String) -> Bitmap?,
-        darkModeForNotes: Boolean
+        darkModeForNotes: Boolean,
+        sourcePdfFileOverride: File? = null,
+        pageIndicesToExport: List<Int> = pages.indices.toList(),
+        isCancelled: () -> Boolean = { false },
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
     ): Result<File> {
         return runCatching {
-            val pdfDoc = buildAnnotatedPdfDocument(pages, strokesByPage, objectsByPage, imageLoader, darkModeForNotes)
+            val indices = pageIndicesToExport.filter { it in pages.indices }
+            if (indices.isEmpty()) error("No pages to export")
+            val pdfSource = sourcePdfFileOverride ?: sourceFile
+            val hasPdfOrPhoto = (pdfSource != null && pdfSource.exists()) ||
+                indices.any { pages[it].imagePageFileName != null }
+
+            outFile.parentFile?.mkdirs()
+            val tmpFile = File(outFile.parentFile, "${outFile.name}.tmp")
             try {
-                FileOutputStream(outFile).use { out -> pdfDoc.writeTo(out) }
-            } finally {
-                pdfDoc.close()
+                FileOutputStream(tmpFile).use { out ->
+                    if (hasPdfOrPhoto || indices.size > 15) {
+                        FastPdfExporter.exportStreamingPdf(
+                            outputStream = out,
+                            sourcePdfFile = pdfSource,
+                            pages = pages,
+                            pageIndicesToExport = indices,
+                            displaySizes = computeDisplaySizes(pages),
+                            strokesByPage = strokesByPage,
+                            objectsByPage = objectsByPage,
+                            imageLoader = imageLoader,
+                            darkModeForNotes = darkModeForNotes,
+                            isCancelled = isCancelled,
+                            onProgress = onProgress
+                        )
+                    } else {
+                        val subPages = indices.map { pages[it] }
+                        val subStrokes = indices.mapIndexedNotNull { newIdx, oldIdx ->
+                            strokesByPage[oldIdx]?.let { newIdx to it }
+                        }.toMap()
+                        val subObjects = indices.mapIndexedNotNull { newIdx, oldIdx ->
+                            objectsByPage[oldIdx]?.let { newIdx to it }
+                        }.toMap()
+                        onProgress(1, subPages.size)
+                        val pdfDoc = buildAnnotatedPdfDocument(subPages, subStrokes, subObjects, imageLoader, darkModeForNotes)
+                        try {
+                            pdfDoc.writeTo(out)
+                            onProgress(subPages.size, subPages.size)
+                        } finally {
+                            pdfDoc.close()
+                        }
+                    }
+                }
+                if (outFile.exists()) outFile.delete()
+                if (!tmpFile.renameTo(outFile)) {
+                    tmpFile.copyTo(outFile, overwrite = true)
+                    tmpFile.delete()
+                }
+            } catch (t: Throwable) {
+                tmpFile.delete()
+                throw t
             }
             outFile
         }

@@ -11,6 +11,8 @@ import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.RenderNode
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
@@ -137,14 +139,18 @@ class InkCanvasView(context: Context) : View(context) {
 
     var strokesByPage: Map<Int, List<VectorStroke>> = emptyMap()
         set(value) {
-            field = value
-            invalidate()
+            if (field !== value) {
+                field = value
+                invalidate()
+            }
         }
 
     var objectsByPage: Map<Int, List<CanvasObject>> = emptyMap()
         set(value) {
-            field = value
-            invalidate()
+            if (field !== value) {
+                field = value
+                invalidate()
+            }
         }
 
     // Ruler & Protractor state (screen-space coordinates for intuitive tablet handling)
@@ -161,8 +167,11 @@ class InkCanvasView(context: Context) : View(context) {
         }
     var rulerAngleDeg: Float = 0f
         set(value) {
-            field = ((value % 180f) + 180f) % 180f
-            invalidate()
+            val normalized = ((value % 180f) + 180f) % 180f
+            if (field != normalized) {
+                field = normalized
+                invalidate()
+            }
         }
     private var rulerCenterX: Float = 0f
     private var rulerCenterY: Float = 0f
@@ -191,6 +200,7 @@ class InkCanvasView(context: Context) : View(context) {
     var onDrawingActiveChanged: ((Boolean) -> Unit)? = null
 
     private val inkLayerCache = LruCache<Int, InkCacheEntry>(6)
+    private val pageRenderNodeCache = LruCache<Int, Pair<Int, Any>>(12)
     private var pageRects: List<RectF> = emptyList()
     private var docBounds = RectF(-300f, 0f, 300f, 842f)
     private var primaryFitWidth: Float = 595f
@@ -637,6 +647,89 @@ class InkCanvasView(context: Context) : View(context) {
         return bmp
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
+    private fun getOrBuildPageRenderNode(
+        pageIndex: Int,
+        pageW: Float,
+        pageH: Float,
+        objects: List<CanvasObject>,
+        strokes: List<VectorStroke>,
+        invertForDarkPaper: Boolean
+    ): RenderNode {
+        var sig = if (invertForDarkPaper) 31 else 17
+        sig = 31 * sig + pageW.toRawBits()
+        sig = 31 * sig + pageH.toRawBits()
+        for (i in strokes.indices) {
+            val s = strokes[i]
+            sig = 31 * sig + s.id.hashCode()
+            sig = 31 * sig + s.colorArgb
+            sig = 31 * sig + s.width.toRawBits()
+            sig = 31 * sig + s.points.size
+            sig = 31 * sig + s.bounds.left.toRawBits()
+            sig = 31 * sig + s.bounds.top.toRawBits()
+        }
+        for (i in objects.indices) {
+            val o = objects[i]
+            sig = 31 * sig + o.id.hashCode()
+            sig = 31 * sig + o.x.toRawBits()
+            sig = 31 * sig + o.y.toRawBits()
+            sig = 31 * sig + o.width.toRawBits()
+            sig = 31 * sig + o.height.toRawBits()
+            sig = 31 * sig + o.rotationDeg.toRawBits()
+            sig = 31 * sig + o.text.hashCode()
+            sig = 31 * sig + o.bgColorArgb
+            sig = 31 * sig + o.colorArgb
+            sig = 31 * sig + o.fontSizeSp.toRawBits()
+        }
+
+        val cached = pageRenderNodeCache.get(pageIndex)
+        if (cached != null && cached.first == sig) {
+            val existingNode = cached.second as RenderNode
+            if (existingNode.hasDisplayList()) return existingNode
+        }
+
+        val node = (cached?.second as? RenderNode) ?: RenderNode("InkPage_$pageIndex")
+        val wInt = kotlin.math.ceil(pageW.toDouble()).toInt().coerceAtLeast(1)
+        val hInt = kotlin.math.ceil(pageH.toDouble()).toInt().coerceAtLeast(1)
+        node.setPosition(0, 0, wInt, hInt)
+        node.setClipToBounds(false)
+        val rec = node.beginRecording(wInt, hInt)
+        try {
+            if (objects.isNotEmpty()) {
+                StrokeRenderer.drawCanvasObjects(rec, objects, { imageLoader?.invoke(it) }, invertForDarkPaper)
+            }
+            if (strokes.isNotEmpty()) {
+                var hasHighlighter = false
+                for (k in strokes.indices) {
+                    if (strokes[k].brush == BrushType.HIGHLIGHTER) {
+                        hasHighlighter = true
+                        break
+                    }
+                }
+                if (hasHighlighter) {
+                    val saveCount = rec.saveLayer(0f, 0f, pageW, pageH, null)
+                    for (k in strokes.indices) {
+                        val s = strokes[k]
+                        if (s.brush == BrushType.HIGHLIGHTER) {
+                            StrokeRenderer.drawSingleStroke(rec, s, invertForDarkPaper)
+                        }
+                    }
+                    rec.restoreToCount(saveCount)
+                }
+                for (k in strokes.indices) {
+                    val s = strokes[k]
+                    if (s.brush != BrushType.HIGHLIGHTER) {
+                        StrokeRenderer.drawSingleStroke(rec, s, invertForDarkPaper)
+                    }
+                }
+            }
+        } finally {
+            node.endRecording()
+        }
+        pageRenderNodeCache.put(pageIndex, sig to node)
+        return node
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
 
@@ -737,96 +830,130 @@ class InkCanvasView(context: Context) : View(context) {
                 )
             }
 
-            // Render placed CanvasObjects (Text Boxes, Sticky Notes, Images)
+            // Render placed CanvasObjects (Text Boxes, Sticky Notes, Images) + Committed Strokes
             val pageObjs = objectsByPage[i].orEmpty()
-            if (pageObjs.isNotEmpty()) {
-                val displayObjs = if (draggingObject != null && draggingObjectPageIndex == i) {
-                    pageObjs.map { if (it.id == draggingObject!!.id) draggingObject!! else it }
-                } else pageObjs
-                StrokeRenderer.drawCanvasObjects(canvas, displayObjs, { imageLoader?.invoke(it) }, invertInk)
+            val isDraggingObjHere = draggingObject != null && draggingObjectPageIndex == i
+            val isErasingHere = i == eraserPageIndex && erasingWorkingList != null
+            val isLassoDraggingHere = i == selectedPageIndex && lassoDragMode != 0 && selectedStrokeIds.isNotEmpty()
+            val pageStrokes = if (isErasingHere) erasingWorkingList!! else strokesByPage[i].orEmpty()
 
-                if (toolConfig.activeTool == ToolType.LASSO) {
-                    lassoStrokePaint.strokeWidth = 1.4f / scaleFactor
-                    val handleR = 10f / scaleFactor
-                    val stemLen = 28f / scaleFactor
-                    handleStrokePaint.strokeWidth = 2f / scaleFactor
-                    handleStemPaint.strokeWidth = 1.8f / scaleFactor
-                    angleBadgeTextPaint.textSize = 12f / scaleFactor
+            val canUseGpuRenderNode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                canvas.isHardwareAccelerated &&
+                alwaysVectorInk &&
+                !isErasingHere &&
+                !isLassoDraggingHere &&
+                !isDraggingObjHere &&
+                (pageStrokes.isNotEmpty() || pageObjs.isNotEmpty())
 
-                    for (o in displayObjs) {
-                        val oRect = RectF(o.x, o.y, o.x + o.width, o.y + o.height)
-                        canvas.save()
-                        if (o.rotationDeg != 0f) {
-                            canvas.rotate(o.rotationDeg, oRect.centerX(), oRect.centerY())
+            if (canUseGpuRenderNode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val node = getOrBuildPageRenderNode(i, rect.width(), rect.height(), pageObjs, pageStrokes, invertInk)
+                canvas.drawRenderNode(node)
+            } else {
+                if (pageObjs.isNotEmpty()) {
+                    val displayObjs = if (isDraggingObjHere) {
+                        pageObjs.map { if (it.id == draggingObject!!.id) draggingObject!! else it }
+                    } else pageObjs
+                    StrokeRenderer.drawCanvasObjects(canvas, displayObjs, { imageLoader?.invoke(it) }, invertInk)
+                }
+
+                val useHeavyBitmapCache = !alwaysVectorInk && !isErasingHere && !isLassoDraggingHere &&
+                    pageStrokes.size >= 180 && scaleFactor <= 1.35f
+
+                if (useHeavyBitmapCache) {
+                    val cachedInk = getOrBuildInkCache(i, rect.width(), rect.height(), pageStrokes, invertInk)
+                    if (cachedInk != null) {
+                        canvas.drawBitmap(cachedInk, null, RectF(0f, 0f, rect.width(), rect.height()), bitmapFilterPaint)
+                    }
+                } else if (pageStrokes.isNotEmpty()) {
+                    val localLeft = worldLeft - rect.left - 40f
+                    val localTop = worldTop - rect.top - 40f
+                    val localRight = worldRight - rect.left + 40f
+                    val localBottom = worldBottom - rect.top + 40f
+                    val box = selectionBoundsLocal
+
+                    var hasHighlighter = false
+                    for (k in pageStrokes.indices) {
+                        if (pageStrokes[k].brush == BrushType.HIGHLIGHTER) {
+                            hasHighlighter = true
+                            break
                         }
-                        canvas.drawRect(oRect, lassoStrokePaint)
+                    }
 
-                        // Bottom-right Resize handle (Blue)
-                        canvas.drawCircle(oRect.right, oRect.bottom, handleR, handleFillPaint)
-                        canvas.drawCircle(oRect.right, oRect.bottom, handleR, handleStrokePaint)
-
-                        // Top-center Rotate handle (Green)
-                        val rotX = oRect.centerX()
-                        val rotY = oRect.top - stemLen
-                        canvas.drawLine(rotX, oRect.top, rotX, rotY, handleStemPaint)
-                        canvas.drawCircle(rotX, rotY, handleR, rotateHandleFillPaint)
-                        canvas.drawCircle(rotX, rotY, handleR, handleStrokePaint)
-
-                        if (draggingObjectMode == 3 && draggingObject?.id == o.id) {
-                            canvas.drawText("${o.rotationDeg.roundToInt()}°", rotX, rotY - handleR - 6f / scaleFactor, angleBadgeTextPaint)
+                    if (hasHighlighter) {
+                        val saveCount = canvas.saveLayer(0f, 0f, rect.width(), rect.height(), null)
+                        for (s in pageStrokes) {
+                            if (s.brush != BrushType.HIGHLIGHTER) continue
+                            val drawStroke = if (isLassoDraggingHere && s.id in selectedStrokeIds && box != null) {
+                                transformStroke(s, lassoDeltaX, lassoDeltaY, lassoScaleX, lassoScaleY, box.left, box.top)
+                            } else s
+                            if (drawStroke.bounds.right < localLeft || drawStroke.bounds.left > localRight ||
+                                drawStroke.bounds.bottom < localTop || drawStroke.bounds.top > localBottom
+                            ) continue
+                            StrokeRenderer.drawSingleStroke(canvas, drawStroke, invertInk)
                         }
-                        canvas.restore()
+                        canvas.restoreToCount(saveCount)
+                    }
+
+                    for (s in pageStrokes) {
+                        if (s.brush == BrushType.HIGHLIGHTER) continue
+                        val drawStroke = if (isLassoDraggingHere && s.id in selectedStrokeIds && box != null) {
+                            transformStroke(s, lassoDeltaX, lassoDeltaY, lassoScaleX, lassoScaleY, box.left, box.top)
+                        } else s
+                        if (drawStroke.bounds.right < localLeft || drawStroke.bounds.left > localRight ||
+                            drawStroke.bounds.bottom < localTop || drawStroke.bounds.top > localBottom
+                        ) continue
+                        StrokeRenderer.drawSingleStroke(canvas, drawStroke, invertInk)
                     }
                 }
             }
 
-            // Render strokes (pure crisp vector rendering by default)
-            val isErasingHere = i == eraserPageIndex && erasingWorkingList != null
-            val isLassoDraggingHere = i == selectedPageIndex && lassoDragMode != 0 && selectedStrokeIds.isNotEmpty()
-            val pageStrokes = if (isErasingHere) erasingWorkingList!! else strokesByPage[i].orEmpty()
-            val useHeavyBitmapCache = !alwaysVectorInk && !isErasingHere && !isLassoDraggingHere &&
-                pageStrokes.size >= 180 && scaleFactor <= 1.35f
+            // Draw Lasso resize/rotate handles on CanvasObjects when Lasso tool is active
+            if (pageObjs.isNotEmpty() && toolConfig.activeTool == ToolType.LASSO) {
+                val displayObjs = if (isDraggingObjHere) {
+                    pageObjs.map { if (it.id == draggingObject!!.id) draggingObject!! else it }
+                } else pageObjs
+                lassoStrokePaint.strokeWidth = 1.4f / scaleFactor
+                val handleR = 10f / scaleFactor
+                val stemLen = 28f / scaleFactor
+                handleStrokePaint.strokeWidth = 2f / scaleFactor
+                handleStemPaint.strokeWidth = 1.8f / scaleFactor
+                angleBadgeTextPaint.textSize = 12f / scaleFactor
 
-            if (useHeavyBitmapCache) {
-                val cachedInk = getOrBuildInkCache(i, rect.width(), rect.height(), pageStrokes, invertInk)
-                if (cachedInk != null) {
-                    canvas.drawBitmap(cachedInk, null, RectF(0f, 0f, rect.width(), rect.height()), bitmapFilterPaint)
-                }
-            } else if (pageStrokes.isNotEmpty()) {
-                val localLeft = worldLeft - rect.left - 40f
-                val localTop = worldTop - rect.top - 40f
-                val localRight = worldRight - rect.left + 40f
-                val localBottom = worldBottom - rect.top + 40f
-                val box = selectionBoundsLocal
+                for (o in displayObjs) {
+                    val oRect = RectF(o.x, o.y, o.x + o.width, o.y + o.height)
+                    canvas.save()
+                    if (o.rotationDeg != 0f) {
+                        canvas.rotate(o.rotationDeg, oRect.centerX(), oRect.centerY())
+                    }
+                    canvas.drawRect(oRect, lassoStrokePaint)
 
-                val saveCount = canvas.saveLayer(0f, 0f, rect.width(), rect.height(), null)
-                for (s in pageStrokes) {
-                    if (s.brush != BrushType.HIGHLIGHTER) continue
-                    val drawStroke = if (isLassoDraggingHere && s.id in selectedStrokeIds && box != null) {
-                        transformStroke(s, lassoDeltaX, lassoDeltaY, lassoScaleX, lassoScaleY, box.left, box.top)
-                    } else s
-                    if (drawStroke.bounds.right < localLeft || drawStroke.bounds.left > localRight ||
-                        drawStroke.bounds.bottom < localTop || drawStroke.bounds.top > localBottom
-                    ) continue
-                    StrokeRenderer.drawSingleStroke(canvas, drawStroke, invertInk)
+                    // Bottom-right Resize handle (Blue)
+                    canvas.drawCircle(oRect.right, oRect.bottom, handleR, handleFillPaint)
+                    canvas.drawCircle(oRect.right, oRect.bottom, handleR, handleStrokePaint)
+
+                    // Top-center Rotate handle (Green)
+                    val rotX = oRect.centerX()
+                    val rotY = oRect.top - stemLen
+                    canvas.drawLine(rotX, oRect.top, rotX, rotY, handleStemPaint)
+                    canvas.drawCircle(rotX, rotY, handleR, rotateHandleFillPaint)
+                    canvas.drawCircle(rotX, rotY, handleR, handleStrokePaint)
+
+                    if (draggingObjectMode == 3 && draggingObject?.id == o.id) {
+                        canvas.drawText("${o.rotationDeg.roundToInt()}°", rotX, rotY - handleR - 6f / scaleFactor, angleBadgeTextPaint)
+                    }
+                    canvas.restore()
                 }
-                for (s in pageStrokes) {
-                    if (s.brush == BrushType.HIGHLIGHTER) continue
-                    val drawStroke = if (isLassoDraggingHere && s.id in selectedStrokeIds && box != null) {
-                        transformStroke(s, lassoDeltaX, lassoDeltaY, lassoScaleX, lassoScaleY, box.left, box.top)
-                    } else s
-                    if (drawStroke.bounds.right < localLeft || drawStroke.bounds.left > localRight ||
-                        drawStroke.bounds.bottom < localTop || drawStroke.bounds.top > localBottom
-                    ) continue
-                    StrokeRenderer.drawSingleStroke(canvas, drawStroke, invertInk)
-                }
-                canvas.restoreToCount(saveCount)
             }
 
             if (i == activePageIndex && activeStroke != null) {
-                val saveCount = canvas.saveLayer(0f, 0f, rect.width(), rect.height(), null)
-                StrokeRenderer.drawSingleStroke(canvas, activeStroke!!, invertInk)
-                canvas.restoreToCount(saveCount)
+                val act = activeStroke!!
+                if (act.brush == BrushType.HIGHLIGHTER) {
+                    val saveCount = canvas.saveLayer(0f, 0f, rect.width(), rect.height(), null)
+                    StrokeRenderer.drawSingleStroke(canvas, act, invertInk, useCache = false)
+                    canvas.restoreToCount(saveCount)
+                } else {
+                    StrokeRenderer.drawSingleStroke(canvas, act, invertInk, useCache = false)
+                }
             }
 
             if (i == lassoPageIndex && lassoDrawPoints.size >= 2) {
