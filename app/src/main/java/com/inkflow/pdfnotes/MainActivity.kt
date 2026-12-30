@@ -579,7 +579,7 @@ private fun DocumentEditorScreen(
     var layoutMode by remember { mutableStateOf(appSettings.defaultLayout) }
     var pdfFilterMode by remember { mutableStateOf(appSettings.pdfFilterMode) }
     var lastPenTool by remember { mutableStateOf(ToolType.FOUNTAIN) }
-    var dockEdge by remember { mutableStateOf(DockEdge.BOTTOM) }
+    var dockEdge by remember { mutableStateOf(appSettings.toolbarDockEdge) }
     var toolbarCollapsed by remember { mutableStateOf(false) }
     var inspectorOpen by remember { mutableStateOf(false) }
     var layoutMenuOpen by remember { mutableStateOf(false) }
@@ -1654,7 +1654,10 @@ private fun DocumentEditorScreen(
                                     textColor = textColor,
                                     accentColor = accentColor,
                                     onUpdateConfig = { toolConfig = it },
-                                    onChangeDock = { dockEdge = it }
+                                    onChangeDock = { edge ->
+                                        dockEdge = edge
+                                        onUpdateSettings(appSettings.copy(toolbarDockEdge = edge))
+                                    }
                                 )
                             }
                         }

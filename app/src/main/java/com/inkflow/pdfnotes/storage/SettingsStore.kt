@@ -1,6 +1,7 @@
 package com.inkflow.pdfnotes.storage
 
 import android.content.Context
+import com.inkflow.pdfnotes.model.DockEdge
 import com.inkflow.pdfnotes.model.LayoutMode
 import com.inkflow.pdfnotes.model.PaperTemplate
 import com.inkflow.pdfnotes.model.PdfFilterMode
@@ -11,6 +12,7 @@ data class AppSettings(
     val defaultTemplate: PaperTemplate = PaperTemplate.DOTTED,
     val defaultLayout: LayoutMode = LayoutMode.VERTICAL,
     val pdfFilterMode: PdfFilterMode = PdfFilterMode.NORMAL,
+    val toolbarDockEdge: DockEdge = DockEdge.BOTTOM,
     val autoPalmRejection: Boolean = true,
     val stylusButtonAction: StylusButtonAction = StylusButtonAction.ERASER,
     /** Optional OEM keycode captured via Focus Pen Pro Gesture Binder (0 = default Android stylus keys). */
@@ -42,6 +44,9 @@ class SettingsStore(context: Context) {
             pdfFilterMode = runCatching {
                 PdfFilterMode.valueOf(prefs.getString("pdfFilterMode", PdfFilterMode.NORMAL.name)!!)
             }.getOrDefault(PdfFilterMode.NORMAL),
+            toolbarDockEdge = runCatching {
+                DockEdge.valueOf(prefs.getString("toolbarDockEdge", DockEdge.BOTTOM.name)!!)
+            }.getOrDefault(DockEdge.BOTTOM),
             autoPalmRejection = prefs.getBoolean("autoPalmRejection", true),
             stylusButtonAction = runCatching {
                 StylusButtonAction.valueOf(
@@ -67,6 +72,7 @@ class SettingsStore(context: Context) {
             .putString("defaultTemplate", s.defaultTemplate.name)
             .putString("defaultLayout", s.defaultLayout.name)
             .putString("pdfFilterMode", s.pdfFilterMode.name)
+            .putString("toolbarDockEdge", s.toolbarDockEdge.name)
             .putBoolean("autoPalmRejection", s.autoPalmRejection)
             .putString("stylusButtonAction", s.stylusButtonAction.name)
             .putInt("customStylusKeyCode", s.customStylusKeyCode)
