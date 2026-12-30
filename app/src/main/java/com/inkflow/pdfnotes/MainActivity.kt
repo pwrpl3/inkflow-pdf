@@ -58,6 +58,7 @@ import androidx.compose.material.icons.rounded.BorderColor
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Colorize
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Create
 import androidx.compose.material.icons.rounded.DarkMode
@@ -67,6 +68,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Gesture
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.SaveAlt
@@ -111,12 +113,17 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.core.content.FileProvider
 import com.inkflow.pdfnotes.canvas.InkCanvasView
 import com.inkflow.pdfnotes.model.BrushType
@@ -134,6 +141,7 @@ import com.inkflow.pdfnotes.model.PageEntry
 import com.inkflow.pdfnotes.model.PageSize
 import com.inkflow.pdfnotes.model.PaperTemplate
 import com.inkflow.pdfnotes.model.PdfFilterMode
+import com.inkflow.pdfnotes.model.PdfOutlineItem
 import com.inkflow.pdfnotes.model.PenPreset
 import com.inkflow.pdfnotes.model.StylusButtonAction
 import com.inkflow.pdfnotes.model.ToolConfig
@@ -141,9 +149,11 @@ import com.inkflow.pdfnotes.model.ToolType
 import com.inkflow.pdfnotes.model.VectorStroke
 import com.inkflow.pdfnotes.model.resolveInkColor
 import com.inkflow.pdfnotes.pdf.PdfEngine
+import com.inkflow.pdfnotes.pdf.PdfOutlineParser
 import com.inkflow.pdfnotes.storage.AppSettings
 import com.inkflow.pdfnotes.storage.DocumentRepository
 import com.inkflow.pdfnotes.storage.SettingsStore
+import com.inkflow.pdfnotes.ui.CustomColorPickerDialog
 import com.inkflow.pdfnotes.ui.ExtraNotesOverlay
 import com.inkflow.pdfnotes.ui.InkFlowIcons
 import com.inkflow.pdfnotes.ui.InkFlowMotion
@@ -442,6 +452,8 @@ fun InkFlowAppRoot(
                     LibraryScreen(
                         documents = documents,
                         folders = folders,
+                        sortMode = appSettings.librarySortMode,
+                        onChangeSortMode = { mode -> updateSettings(appSettings.copy(librarySortMode = mode)) },
                         thumbnailProvider = { repo.thumbnailFile(it) },
                         refreshKey = libraryRefreshKey,
                         darkMode = appSettings.darkMode,
@@ -487,6 +499,12 @@ fun InkFlowAppRoot(
                                 refreshLibrary()
                             }
                         },
+                        onUpdateTags = { target, tags ->
+                            scope.launch {
+                                withContext(Dispatchers.IO) { repo.updateTags(target.id, tags) }
+                                refreshLibrary()
+                            }
+                        },
                         onTogglePin = { target ->
                             scope.launch {
                                 withContext(Dispatchers.IO) { repo.togglePin(target.id) }
@@ -499,11 +517,32 @@ fun InkFlowAppRoot(
                                 refreshLibrary()
                             }
                         },
-                        onDeleteDocument = { target ->
+                        onMoveToTrash = { target ->
+                            scope.launch {
+                                withContext(Dispatchers.IO) { repo.moveToTrash(target.id) }
+                                refreshLibrary()
+                                Toast.makeText(context, "Moved \"${target.title}\" to Trash", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onRestoreFromTrash = { target ->
+                            scope.launch {
+                                withContext(Dispatchers.IO) { repo.restoreFromTrash(target.id) }
+                                refreshLibrary()
+                                Toast.makeText(context, "Restored \"${target.title}\"", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onDeletePermanently = { target ->
                             scope.launch {
                                 withContext(Dispatchers.IO) { repo.deleteDocument(target.id) }
                                 refreshLibrary()
-                                Toast.makeText(context, "Deleted \"${target.title}\"", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Permanently deleted \"${target.title}\"", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onEmptyTrash = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) { repo.emptyTrash() }
+                                refreshLibrary()
+                                Toast.makeText(context, "Trash emptied", Toast.LENGTH_SHORT).show()
                             }
                         },
                         onExportBackupZip = { exportZipLauncher.launch("InkFlow_Library_Backup.zip") },
@@ -599,8 +638,34 @@ private fun DocumentEditorScreen(
     var pendingExportScopeMode by remember { mutableStateOf<String?>(null) } // "share" or "save"
     var pendingSaveIndices by remember { mutableStateOf<List<Int>>(emptyList()) }
     val exportCancelFlag = remember { booleanArrayOf(false) }
+    var exportMenuOpen by remember { mutableStateOf(false) }
+    var outlineItems by remember { mutableStateOf<List<PdfOutlineItem>>(emptyList()) }
+    var jumpPageDialogOpen by remember { mutableStateOf(false) }
+    var jumpPageDraft by remember { mutableStateOf("") }
+    var colorPickerOpen by remember { mutableStateOf(false) }
+    var eyedropperActive by remember { mutableStateOf(false) }
+    var isScrubbingPage by remember { mutableStateOf(false) }
+    var scrubPreviewPage by remember { mutableIntStateOf(0) }
     var historyTick by remember { mutableIntStateOf(0) }
     var renderTick by remember { mutableIntStateOf(0) }
+
+    fun applyCustomColorToActiveBrush(argb: Int) {
+        val brush = when (toolConfig.activeTool) {
+            ToolType.BALLPOINT -> BrushType.BALLPOINT
+            ToolType.FOUNTAIN -> BrushType.FOUNTAIN
+            ToolType.PENCIL -> BrushType.PENCIL
+            ToolType.HIGHLIGHTER -> BrushType.HIGHLIGHTER
+            else -> BrushType.FOUNTAIN
+        }
+        val curCfg = toolConfig.brushes[brush]
+        if (curCfg != null) {
+            val nextBrushes = toolConfig.brushes.toMutableMap()
+            nextBrushes[brush] = curCfg.copy(colorArgb = argb)
+            toolConfig = toolConfig.copy(brushes = nextBrushes)
+        }
+        val nextCustom = (listOf(argb) + appSettings.customInkColors.filterNot { it == argb }).take(8)
+        onUpdateSettings(appSettings.copy(customInkColors = nextCustom))
+    }
 
     // Text Box / Sticky Note / Photo creation & editing dialog state
     var editingObjectDialog by remember { mutableStateOf<Pair<Int, CanvasObject>?>(null) }
@@ -714,6 +779,11 @@ private fun DocumentEditorScreen(
                     canvasViewRef?.fitWidthToScreen()
                     if (resumeIdx > 0) canvasViewRef?.scrollToPage(resumeIdx)
                 }
+                // Parse embedded PDF Table of Contents asynchronously without delaying page render
+                launch(Dispatchers.IO) {
+                    val parsed = PdfOutlineParser.parseOutline(repo.pdfFile(initialDoc.id))
+                    withContext(Dispatchers.Main) { outlineItems = parsed }
+                }
             }.onFailure { err ->
                 Toast.makeText(context, "Error opening PDF: ${err.message}", Toast.LENGTH_LONG).show()
             }
@@ -809,6 +879,33 @@ private fun DocumentEditorScreen(
             .take(64)
             .ifBlank { "InkFlow_Document" }
         return "$clean$suffix"
+    }
+
+    val exportPngLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
+        if (uri != null) {
+            val snapS = strokesByPage; val snapO = objectsByPage; val snapP = pages; val meta = docMeta
+            val targetPage = visiblePageIndex.coerceIn(0, snapP.lastIndex)
+            scope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    val srcPdf = if (meta.isPdf) repo.pdfFile(meta.id) else null
+                    pdfEngine.exportPageAsPng(
+                        outputUri = uri,
+                        pageIndex = targetPage,
+                        pages = snapP,
+                        strokesByPage = snapS,
+                        objectsByPage = snapO,
+                        imageLoader = { loadImageCached(it) },
+                        darkModeForNotes = darkMode && !meta.isPdf,
+                        sourcePdfFileOverride = srcPdf
+                    )
+                }
+                res.onSuccess {
+                    Toast.makeText(context, "Saved Page ${targetPage + 1} as PNG!", Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    Toast.makeText(context, "PNG export failed: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     val exportPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
@@ -1044,6 +1141,12 @@ private fun DocumentEditorScreen(
                 view.onShapeSnapped = { Toast.makeText(context, "Shape snapped", Toast.LENGTH_SHORT).show() }
                 view.onStylusDoubleTapGesture = { handleStylusDoubleTap() }
                 view.onDrawingActiveChanged = { active -> isDrawingActive = active }
+                view.eyedropperActive = eyedropperActive
+                view.onColorPicked = { sampledArgb ->
+                    eyedropperActive = false
+                    applyCustomColorToActiveBrush(sampledArgb)
+                    Toast.makeText(context, "Picked color from page", Toast.LENGTH_SHORT).show()
+                }
                 view.onStylusDetected = {
                     if (appSettings.autoPalmRejection && !toolConfig.palmRejection) {
                         toolConfig = toolConfig.copy(palmRejection = true)
@@ -1068,7 +1171,7 @@ private fun DocumentEditorScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Left: Back, Title, Share, Export
+                // Left: Back, Title, Share, Export (PDF / PNG)
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = surfaceColor,
@@ -1092,12 +1195,32 @@ private fun DocumentEditorScreen(
                         IconButton(enabled = !isExporting, onClick = { requestSharePdf() }, modifier = Modifier.size(32.dp)) {
                             Icon(Icons.Rounded.Share, contentDescription = "Share PDF", tint = accentColor, modifier = Modifier.size(17.dp))
                         }
-                        IconButton(
-                            enabled = !isExporting,
-                            onClick = { requestSavePdf() },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(Icons.Rounded.SaveAlt, contentDescription = "Export PDF", tint = textColor, modifier = Modifier.size(17.dp))
+                        Box {
+                            IconButton(
+                                enabled = !isExporting,
+                                onClick = { exportMenuOpen = true },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Rounded.SaveAlt, contentDescription = "Export", tint = textColor, modifier = Modifier.size(17.dp))
+                            }
+                            DropdownMenu(expanded = exportMenuOpen, onDismissRequest = { exportMenuOpen = false }) {
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Rounded.SaveAlt, contentDescription = null) },
+                                    text = { Text("Save Annotated PDF") },
+                                    onClick = {
+                                        exportMenuOpen = false
+                                        requestSavePdf()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null) },
+                                    text = { Text("Save Page ${visiblePageIndex + 1} as PNG") },
+                                    onClick = {
+                                        exportMenuOpen = false
+                                        exportPngLauncher.launch(sanitizedExportFileName("_page${visiblePageIndex + 1}.png"))
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -1287,7 +1410,7 @@ private fun DocumentEditorScreen(
             }
         }
 
-        // Live Page Pill (tap to open Page Manager & Bookmarks)
+        // Live Page Pill (tap to type a page number or open Pages & Outline)
         Surface(
             shape = RoundedCornerShape(9.dp),
             color = surfaceColor,
@@ -1297,7 +1420,10 @@ private fun DocumentEditorScreen(
                 .padding(top = 62.dp, end = 12.dp)
                 .border(1.dp, borderColor, RoundedCornerShape(9.dp))
                 .clip(RoundedCornerShape(9.dp))
-                .clickable { pageManagerOpen = true }
+                .clickable {
+                    jumpPageDraft = "${visiblePageIndex + 1}"
+                    jumpPageDialogOpen = true
+                }
         ) {
             Text(
                 text = "Page ${visiblePageIndex + 1}/${pages.size} · ${(zoomScale * 100).toInt()}%",
@@ -1306,6 +1432,143 @@ private fun DocumentEditorScreen(
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
             )
+        }
+
+        // Eyedropper Active Banner
+        AnimatedVisibility(
+            visible = eyedropperActive,
+            enter = fadeIn(tween(160)) + slideInVertically(InkFlowMotion.snappySpring()) { -it / 2 },
+            exit = fadeOut(tween(130)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 62.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = accentColor,
+                shadowElevation = 10.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.Colorize, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Text("Tap anywhere on the page to pick a color", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    TextButton(onClick = { eyedropperActive = false }) {
+                        Text("Cancel", color = Color.White.copy(alpha = 0.9f), fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        // Quick Page Scrubber for multi-page PDFs (5+ pages)
+        if (pages.size >= 5 && !isDrawingActive && !pageManagerOpen && extraNotesPageIndex == null && !addPhotoPagesStudioOpen) {
+            val scrubberAlign = if (dockEdge == DockEdge.LEFT) Alignment.BottomEnd else Alignment.CenterStart
+            val scrubberPad = if (dockEdge == DockEdge.LEFT) {
+                Modifier.padding(end = 6.dp, bottom = 110.dp)
+            } else {
+                Modifier.padding(start = 6.dp)
+            }
+            val trackHeightDp = 220.dp
+            val activeFraction = ((if (isScrubbingPage) scrubPreviewPage else visiblePageIndex).toFloat() /
+                (pages.size - 1).coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .align(scrubberAlign)
+                    .then(scrubberPad)
+            ) {
+                if (dockEdge == DockEdge.LEFT && isScrubbingPage) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = accentColor,
+                        shadowElevation = 6.dp
+                    ) {
+                        Text(
+                            text = "Page ${scrubPreviewPage + 1} / ${pages.size}",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .width(24.dp)
+                        .height(trackHeightDp)
+                        .pointerInput(pages.size) {
+                            detectTapGestures { offset ->
+                                val frac = (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                val target = (frac * (pages.size - 1)).toInt().coerceIn(0, pages.lastIndex)
+                                canvasViewRef?.scrollToPage(target)
+                            }
+                        }
+                        .pointerInput(pages.size) {
+                            detectVerticalDragGestures(
+                                onDragStart = { offset ->
+                                    isScrubbingPage = true
+                                    val frac = (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    scrubPreviewPage = (frac * (pages.size - 1)).toInt().coerceIn(0, pages.lastIndex)
+                                    canvasViewRef?.scrollToPage(scrubPreviewPage)
+                                },
+                                onVerticalDrag = { change, _ ->
+                                    change.consume()
+                                    val frac = (change.position.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    val target = (frac * (pages.size - 1)).toInt().coerceIn(0, pages.lastIndex)
+                                    if (target != scrubPreviewPage) {
+                                        scrubPreviewPage = target
+                                        canvasViewRef?.scrollToPage(target)
+                                    }
+                                },
+                                onDragEnd = { isScrubbingPage = false },
+                                onDragCancel = { isScrubbingPage = false }
+                            )
+                        },
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    // Subtle vertical rail
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .width(4.dp)
+                            .height(trackHeightDp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (darkMode) Color(0x38FFFFFF) else Color(0x280F172A))
+                    )
+                    // Draggable thumb
+                    val thumbOffsetY = (trackHeightDp - 34.dp) * activeFraction
+                    Box(
+                        modifier = Modifier
+                            .padding(top = thumbOffsetY)
+                            .width(if (isScrubbingPage) 10.dp else 7.dp)
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(accentColor)
+                    )
+                }
+
+                if (dockEdge != DockEdge.LEFT && isScrubbingPage) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = accentColor,
+                        shadowElevation = 6.dp
+                    ) {
+                        Text(
+                            text = "Page ${scrubPreviewPage + 1} / ${pages.size}",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
         }
 
         // Right-Edge Per-Page EXTRA NOTES Floating Tab (attached to current Page X!)
@@ -1649,11 +1912,17 @@ private fun DocumentEditorScreen(
                                     toolConfig = toolConfig,
                                     darkMode = darkMode && !docMeta.isPdf,
                                     dockEdge = dockEdge,
+                                    customColors = appSettings.customInkColors,
                                     surfaceColor = surfaceColor,
                                     borderColor = borderColor,
                                     textColor = textColor,
                                     accentColor = accentColor,
                                     onUpdateConfig = { toolConfig = it },
+                                    onOpenColorPicker = { colorPickerOpen = true },
+                                    onStartEyedropper = {
+                                        inspectorOpen = false
+                                        eyedropperActive = true
+                                    },
                                     onChangeDock = { edge ->
                                         dockEdge = edge
                                         onUpdateSettings(appSettings.copy(toolbarDockEdge = edge))
@@ -1685,7 +1954,7 @@ private fun DocumentEditorScreen(
             }
         }
 
-        // 4. Page Manager & Bookmarks Overlay
+        // 4. Page Manager, Smart Bookmarks & PDF Outline Overlay
         AnimatedVisibility(
             visible = pageManagerOpen,
             enter = fadeIn(tween(200)) + slideInVertically(InkFlowMotion.gentleSpring()) { it / 6 },
@@ -1694,6 +1963,7 @@ private fun DocumentEditorScreen(
             PageManagerOverlay(
                 pages = pages,
                 currentPageIndex = visiblePageIndex,
+                outlineItems = outlineItems,
                 pdfEngine = pdfEngine,
                 darkMode = darkMode,
                 onJumpToPage = { idx ->
@@ -1702,6 +1972,9 @@ private fun DocumentEditorScreen(
                 },
                 onToggleBookmark = { idx ->
                     persistMetaPages(pages.mapIndexed { i, p -> if (i == idx) p.copy(bookmarked = !p.bookmarked) else p })
+                },
+                onUpdateBookmarkTitle = { idx, title ->
+                    persistMetaPages(pages.mapIndexed { i, p -> if (i == idx) p.copy(bookmarked = true, bookmarkTitle = title) else p })
                 },
                 onInsertBlankAfter = { idx ->
                     val insertAt = idx + 1
@@ -2025,6 +2298,70 @@ private fun DocumentEditorScreen(
             }
         )
     }
+
+    // Direct Page-Number Jump Dialog
+    if (jumpPageDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { jumpPageDialogOpen = false },
+            title = { Text("Go to Page", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = jumpPageDraft,
+                        onValueChange = { raw -> jumpPageDraft = raw.filter { it.isDigit() }.take(5) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        label = { Text("Page number (1–${pages.size})") },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    TextButton(
+                        onClick = {
+                            jumpPageDialogOpen = false
+                            pageManagerOpen = true
+                        }
+                    ) {
+                        Text("Open Pages, Bookmarks & Outline", fontWeight = FontWeight.Medium)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = (jumpPageDraft.toIntOrNull() ?: (visiblePageIndex + 1)).coerceIn(1, pages.size) - 1
+                    jumpPageDialogOpen = false
+                    canvasViewRef?.scrollToPage(target)
+                }) { Text("Jump", fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { jumpPageDialogOpen = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Custom HSV & Hex Color Picker Dialog
+    if (colorPickerOpen) {
+        val curBrush = when (toolConfig.activeTool) {
+            ToolType.BALLPOINT -> BrushType.BALLPOINT
+            ToolType.FOUNTAIN -> BrushType.FOUNTAIN
+            ToolType.PENCIL -> BrushType.PENCIL
+            ToolType.HIGHLIGHTER -> BrushType.HIGHLIGHTER
+            else -> BrushType.FOUNTAIN
+        }
+        val initialArgb = toolConfig.brushes[curBrush]?.colorArgb ?: 0xFF18181B.toInt()
+        CustomColorPickerDialog(
+            initialColorArgb = initialArgb,
+            onDismiss = { colorPickerOpen = false },
+            onLaunchEyedropper = {
+                colorPickerOpen = false
+                inspectorOpen = false
+                eyedropperActive = true
+            },
+            onColorConfirmed = { picked ->
+                colorPickerOpen = false
+                applyCustomColorToActiveBrush(picked)
+            }
+        )
+    }
 }
 
 @Composable
@@ -2032,11 +2369,14 @@ private fun BrushInspectorCard(
     toolConfig: ToolConfig,
     darkMode: Boolean,
     dockEdge: DockEdge,
+    customColors: List<Int>,
     surfaceColor: Color,
     borderColor: Color,
     textColor: Color,
     accentColor: Color,
     onUpdateConfig: (ToolConfig) -> Unit,
+    onOpenColorPicker: () -> Unit,
+    onStartEyedropper: () -> Unit,
     onChangeDock: (DockEdge) -> Unit
 ) {
     val activeBrush = when (toolConfig.activeTool) {
@@ -2048,9 +2388,9 @@ private fun BrushInspectorCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         color = surfaceColor,
-        modifier = Modifier.width(280.dp).shadow(14.dp, RoundedCornerShape(18.dp)).border(1.dp, borderColor, RoundedCornerShape(18.dp))
+        modifier = Modifier.width(288.dp).shadow(14.dp, RoundedCornerShape(14.dp)).border(1.dp, borderColor, RoundedCornerShape(14.dp))
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             if (activeBrush != null) {
@@ -2074,15 +2414,58 @@ private fun BrushInspectorCard(
                         Box(
                             modifier = Modifier
                                 .size(24.dp)
-                                .clip(CircleShape)
+                                .clip(RoundedCornerShape(7.dp))
                                 .background(Color(resolveInkColor(argb, darkMode)))
-                                .border(if (selected) 2.5.dp else 1.dp, if (selected) accentColor else borderColor, CircleShape)
+                                .border(if (selected) 2.5.dp else 1.dp, if (selected) accentColor else borderColor, RoundedCornerShape(7.dp))
                                 .clickable {
                                     val next = toolConfig.brushes.toMutableMap()
                                     next[activeBrush] = cfg.copy(colorArgb = argb)
                                     onUpdateConfig(toolConfig.copy(brushes = next))
                                 }
                         )
+                    }
+                }
+                // Saved custom colors + Custom Color Picker (+) & Eyedropper
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    customColors.take(6).forEach { argb ->
+                        val selected = cfg.colorArgb == argb
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(resolveInkColor(argb, darkMode)))
+                                .border(if (selected) 2.dp else 1.dp, if (selected) accentColor else borderColor, RoundedCornerShape(6.dp))
+                                .clickable {
+                                    val next = toolConfig.brushes.toMutableMap()
+                                    next[activeBrush] = cfg.copy(colorArgb = argb)
+                                    onUpdateConfig(toolConfig.copy(brushes = next))
+                                }
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .border(1.dp, borderColor, RoundedCornerShape(7.dp))
+                            .clickable(onClick = onOpenColorPicker),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = "Custom Color", tint = textColor, modifier = Modifier.size(15.dp))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(accentColor.copy(alpha = 0.14f))
+                            .clickable(onClick = onStartEyedropper),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Colorize, contentDescription = "Eyedropper", tint = accentColor, modifier = Modifier.size(15.dp))
                     }
                 }
             } else if (toolConfig.activeTool == ToolType.ERASER) {

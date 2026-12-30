@@ -3,6 +3,7 @@ package com.inkflow.pdfnotes.storage
 import android.content.Context
 import com.inkflow.pdfnotes.model.DockEdge
 import com.inkflow.pdfnotes.model.LayoutMode
+import com.inkflow.pdfnotes.model.LibrarySortMode
 import com.inkflow.pdfnotes.model.PaperTemplate
 import com.inkflow.pdfnotes.model.PdfFilterMode
 import com.inkflow.pdfnotes.model.StylusButtonAction
@@ -13,6 +14,8 @@ data class AppSettings(
     val defaultLayout: LayoutMode = LayoutMode.VERTICAL,
     val pdfFilterMode: PdfFilterMode = PdfFilterMode.NORMAL,
     val toolbarDockEdge: DockEdge = DockEdge.BOTTOM,
+    val librarySortMode: LibrarySortMode = LibrarySortMode.RECENT,
+    val customInkColors: List<Int> = emptyList(),
     val autoPalmRejection: Boolean = true,
     val stylusButtonAction: StylusButtonAction = StylusButtonAction.ERASER,
     /** Optional OEM keycode captured via Focus Pen Pro Gesture Binder (0 = default Android stylus keys). */
@@ -33,6 +36,8 @@ class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("inkflow_settings", Context.MODE_PRIVATE)
 
     fun load(): AppSettings {
+        val rawCustom = prefs.getString("customInkColors", "").orEmpty()
+        val parsedCustom = rawCustom.split(",").mapNotNull { it.trim().toIntOrNull() }.take(8)
         return AppSettings(
             darkMode = prefs.getBoolean("darkMode", false),
             defaultTemplate = runCatching {
@@ -47,6 +52,10 @@ class SettingsStore(context: Context) {
             toolbarDockEdge = runCatching {
                 DockEdge.valueOf(prefs.getString("toolbarDockEdge", DockEdge.BOTTOM.name)!!)
             }.getOrDefault(DockEdge.BOTTOM),
+            librarySortMode = runCatching {
+                LibrarySortMode.valueOf(prefs.getString("librarySortMode", LibrarySortMode.RECENT.name)!!)
+            }.getOrDefault(LibrarySortMode.RECENT),
+            customInkColors = parsedCustom,
             autoPalmRejection = prefs.getBoolean("autoPalmRejection", true),
             stylusButtonAction = runCatching {
                 StylusButtonAction.valueOf(
@@ -73,6 +82,8 @@ class SettingsStore(context: Context) {
             .putString("defaultLayout", s.defaultLayout.name)
             .putString("pdfFilterMode", s.pdfFilterMode.name)
             .putString("toolbarDockEdge", s.toolbarDockEdge.name)
+            .putString("librarySortMode", s.librarySortMode.name)
+            .putString("customInkColors", s.customInkColors.take(8).joinToString(","))
             .putBoolean("autoPalmRejection", s.autoPalmRejection)
             .putString("stylusButtonAction", s.stylusButtonAction.name)
             .putInt("customStylusKeyCode", s.customStylusKeyCode)

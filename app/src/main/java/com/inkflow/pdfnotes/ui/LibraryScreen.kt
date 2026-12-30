@@ -24,6 +24,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,16 +46,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.NoteAdd
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
@@ -89,6 +94,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.inkflow.pdfnotes.model.DocumentMeta
 import com.inkflow.pdfnotes.model.FolderMeta
+import com.inkflow.pdfnotes.model.LibrarySortMode
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -103,10 +109,15 @@ private val FOLDER_COLORS = listOf(
     0xFF5D6270.toInt()
 )
 
+private val PRESET_TAGS = listOf("Exam", "Lecture", "Homework", "Summary", "Important")
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LibraryScreen(
     documents: List<DocumentMeta>,
     folders: List<FolderMeta>,
+    sortMode: LibrarySortMode,
+    onChangeSortMode: (LibrarySortMode) -> Unit,
     thumbnailProvider: (String) -> File,
     refreshKey: Int,
     darkMode: Boolean,
@@ -119,9 +130,13 @@ fun LibraryScreen(
     onCreateFolder: (name: String, colorArgb: Int) -> Unit,
     onDeleteFolder: (FolderMeta) -> Unit,
     onMoveToFolder: (DocumentMeta, String?) -> Unit,
+    onUpdateTags: (DocumentMeta, List<String>) -> Unit,
     onTogglePin: (DocumentMeta) -> Unit,
     onRenameDocument: (DocumentMeta, String) -> Unit,
-    onDeleteDocument: (DocumentMeta) -> Unit,
+    onMoveToTrash: (DocumentMeta) -> Unit,
+    onRestoreFromTrash: (DocumentMeta) -> Unit,
+    onDeletePermanently: (DocumentMeta) -> Unit,
+    onEmptyTrash: () -> Unit,
     onExportBackupZip: () -> Unit,
     onImportBackupZip: () -> Unit
 ) {
@@ -129,31 +144,73 @@ fun LibraryScreen(
 
     var searchQuery by remember { mutableStateOf("") }
     var searchOpen by remember { mutableStateOf(false) }
+    var sortMenuOpen by remember { mutableStateOf(false) }
     var fabExpanded by remember { mutableStateOf(false) }
-    var selectedFilter by remember { mutableStateOf("ALL") } // "ALL", "PINNED", or folderId
+    var selectedFilter by remember { mutableStateOf("ALL") } // "ALL", "PINNED", "TRASH", "TAG:<name>", or folderId
     var renameTarget by remember { mutableStateOf<DocumentMeta?>(null) }
     var renameDraft by remember { mutableStateOf("") }
     var moveTarget by remember { mutableStateOf<DocumentMeta?>(null) }
+    var tagsTarget by remember { mutableStateOf<DocumentMeta?>(null) }
+    var tagsDraft by remember { mutableStateOf<List<String>>(emptyList()) }
+    var newTagInput by remember { mutableStateOf("") }
     var createFolderOpen by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
     var newFolderColor by remember { mutableIntStateOf(FOLDER_COLORS[0]) }
+    var confirmEmptyTrash by remember { mutableStateOf(false) }
 
-    val filteredDocs = remember(documents, searchQuery, selectedFilter) {
-        documents.filter { doc ->
-            val matchesFilter = when (selectedFilter) {
-                "ALL" -> true
-                "PINNED" -> doc.pinned
+    val activeDocs = remember(documents) { documents.filter { it.deletedAt == null } }
+    val trashedDocs = remember(documents) { documents.filter { it.deletedAt != null } }
+    val allTags = remember(activeDocs) {
+        activeDocs.flatMap { it.tags }.distinct().sorted()
+    }
+
+    val isTrashView = selectedFilter == "TRASH"
+
+    val filteredDocs = remember(activeDocs, trashedDocs, searchQuery, selectedFilter, sortMode) {
+        val base = if (selectedFilter == "TRASH") trashedDocs else activeDocs
+        val filtered = base.filter { doc ->
+            val matchesFilter = when {
+                selectedFilter == "ALL" || selectedFilter == "TRASH" -> true
+                selectedFilter == "PINNED" -> doc.pinned
+                selectedFilter.startsWith("TAG:") -> {
+                    val tag = selectedFilter.removePrefix("TAG:")
+                    doc.tags.any { it.equals(tag, ignoreCase = true) }
+                }
                 else -> doc.folderId == selectedFilter
             }
-            val matchesQuery = searchQuery.isBlank() || doc.title.contains(searchQuery.trim(), ignoreCase = true)
+            val q = searchQuery.trim()
+            val matchesQuery = q.isBlank() ||
+                doc.title.contains(q, ignoreCase = true) ||
+                doc.tags.any { it.contains(q, ignoreCase = true) }
             matchesFilter && matchesQuery
+        }
+
+        if (selectedFilter == "TRASH") {
+            filtered.sortedByDescending { it.deletedAt ?: 0L }
+        } else {
+            when (sortMode) {
+                LibrarySortMode.RECENT -> filtered.sortedWith(
+                    compareByDescending<DocumentMeta> { it.pinned }.thenByDescending { it.updatedAt }
+                )
+                LibrarySortMode.NAME -> filtered.sortedWith(
+                    compareByDescending<DocumentMeta> { it.pinned }.thenBy { it.title.lowercase(Locale.getDefault()) }
+                )
+                LibrarySortMode.SIZE -> filtered.sortedWith(
+                    compareByDescending<DocumentMeta> { it.pinned }.thenByDescending { it.fileSizeBytes }
+                )
+            }
         }
     }
 
-    val activeFolderId = if (selectedFilter != "ALL" && selectedFilter != "PINNED") selectedFilter else null
-    val activeFilterTitle = when (selectedFilter) {
-        "ALL" -> "Library"
-        "PINNED" -> "Pinned"
+    val activeFolderId = if (selectedFilter != "ALL" && selectedFilter != "PINNED" &&
+        selectedFilter != "TRASH" && !selectedFilter.startsWith("TAG:")
+    ) selectedFilter else null
+
+    val activeFilterTitle = when {
+        selectedFilter == "ALL" -> "Library"
+        selectedFilter == "PINNED" -> "Pinned"
+        selectedFilter == "TRASH" -> "Trash"
+        selectedFilter.startsWith("TAG:") -> "#${selectedFilter.removePrefix("TAG:")}"
         else -> folders.firstOrNull { it.id == selectedFilter }?.name ?: "Library"
     }
 
@@ -192,7 +249,7 @@ fun LibraryScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${filteredDocs.size} ${if (filteredDocs.size == 1) "item" else "items"}",
+                        text = "${filteredDocs.size} ${if (filteredDocs.size == 1) "item" else "items"} · ${sortMode.label}",
                         color = palette.textMuted,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium
@@ -203,7 +260,7 @@ fun LibraryScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    HeaderIconCircle(
+                    HeaderIconSquare(
                         icon = if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
                         contentDescription = "Search",
                         active = searchOpen,
@@ -212,13 +269,37 @@ fun LibraryScreen(
                             if (!searchOpen) searchQuery = ""
                         }
                     )
-                    HeaderIconCircle(
+                    Box {
+                        HeaderIconSquare(
+                            icon = Icons.AutoMirrored.Rounded.Sort,
+                            contentDescription = "Sort",
+                            active = sortMenuOpen,
+                            onClick = { sortMenuOpen = true }
+                        )
+                        DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                            LibrarySortMode.entries.forEach { mode ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (mode == sortMode) "✓ ${mode.label}" else mode.label,
+                                            fontWeight = if (mode == sortMode) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                    },
+                                    onClick = {
+                                        sortMenuOpen = false
+                                        onChangeSortMode(mode)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    HeaderIconSquare(
                         icon = if (darkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
                         contentDescription = "Toggle Theme",
                         active = false,
                         onClick = onToggleDarkMode
                     )
-                    HeaderIconCircle(
+                    HeaderIconSquare(
                         icon = Icons.Rounded.Settings,
                         contentDescription = "Settings",
                         active = false,
@@ -236,7 +317,7 @@ fun LibraryScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search PDFs and notebooks…", fontSize = 13.5.sp, color = palette.textMuted) },
+                    placeholder = { Text("Search PDFs, notes, or tags…", fontSize = 13.5.sp, color = palette.textMuted) },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(18.dp)) },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
@@ -246,7 +327,7 @@ fun LibraryScreen(
                         }
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = palette.surface,
                         unfocusedContainerColor = palette.surface,
@@ -259,7 +340,7 @@ fun LibraryScreen(
                 )
             }
 
-            // Folder filter strip
+            // Folder, Tag & Trash filter strip
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -268,24 +349,40 @@ fun LibraryScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                FilterChipPill(
+                FilterChipSquare(
                     label = "All",
                     selected = selectedFilter == "ALL",
                     dotColor = null,
                     onClick = { selectedFilter = "ALL" }
                 )
-                FilterChipPill(
+                FilterChipSquare(
                     label = "Pinned",
                     selected = selectedFilter == "PINNED",
                     dotColor = palette.warmAccent,
                     onClick = { selectedFilter = "PINNED" }
                 )
                 folders.forEach { folder ->
-                    FilterChipPill(
+                    FilterChipSquare(
                         label = folder.name,
                         selected = selectedFilter == folder.id,
                         dotColor = Color(folder.colorArgb),
                         onClick = { selectedFilter = folder.id }
+                    )
+                }
+                allTags.forEach { tag ->
+                    FilterChipSquare(
+                        label = "#$tag",
+                        selected = selectedFilter == "TAG:$tag",
+                        dotColor = null,
+                        onClick = { selectedFilter = "TAG:$tag" }
+                    )
+                }
+                if (trashedDocs.isNotEmpty() || selectedFilter == "TRASH") {
+                    FilterChipSquare(
+                        label = "Trash (${trashedDocs.size})",
+                        selected = selectedFilter == "TRASH",
+                        dotColor = palette.danger,
+                        onClick = { selectedFilter = "TRASH" }
                     )
                 }
                 Box(
@@ -305,6 +402,34 @@ fun LibraryScreen(
                 }
             }
 
+            // Trash recovery banner
+            AnimatedVisibility(visible = isTrashView && trashedDocs.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.danger.copy(alpha = 0.10f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 4.dp)
+                        .border(1.dp, palette.danger.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Items in Trash are deleted after 30 days.",
+                            color = palette.textPrimary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { confirmEmptyTrash = true }) {
+                            Text("Empty Trash", color = palette.danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
             if (filteredDocs.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -318,31 +443,35 @@ fun LibraryScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(68.dp)
-                                .clip(RoundedCornerShape(22.dp))
+                                .size(64.dp)
+                                .clip(RoundedCornerShape(16.dp))
                                 .background(palette.surface)
-                                .border(1.dp, palette.border, RoundedCornerShape(22.dp)),
+                                .border(1.dp, palette.border, RoundedCornerShape(16.dp)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                Icons.Rounded.Description,
+                                if (isTrashView) Icons.Rounded.DeleteOutline else Icons.Rounded.Description,
                                 contentDescription = null,
                                 tint = palette.textMuted.copy(alpha = 0.65f),
                                 modifier = Modifier.size(30.dp)
                             )
                         }
                         Text(
-                            text = if (searchQuery.isNotBlank()) "No matching files" else "Your desk is clear",
+                            text = when {
+                                isTrashView -> "Trash is empty"
+                                searchQuery.isNotBlank() -> "No matching files"
+                                else -> "Your desk is clear"
+                            },
                             color = palette.textPrimary,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = (-0.2).sp
                         )
                         Text(
-                            text = if (searchQuery.isNotBlank()) {
-                                "Try a different keyword or switch folder filters."
-                            } else {
-                                "Tap + to import a PDF, scan pages from photos, or start a new notebook."
+                            text = when {
+                                isTrashView -> "Deleted PDFs and notebooks stay here for 30 days before permanent removal."
+                                searchQuery.isNotBlank() -> "Try a different keyword or switch folder/tag filters."
+                                else -> "Tap + to import a PDF, scan pages from photos, or start a new notebook."
                             },
                             color = palette.textMuted,
                             fontSize = 13.5.sp,
@@ -370,16 +499,26 @@ fun LibraryScreen(
                             ),
                             doc = doc,
                             folder = folder,
+                            isTrash = isTrashView,
                             thumbFile = thumbnailProvider(doc.id),
                             refreshKey = refreshKey,
-                            onClick = { onOpenDocument(doc) },
+                            onClick = {
+                                if (!isTrashView) onOpenDocument(doc)
+                            },
                             onTogglePin = { onTogglePin(doc) },
                             onMoveToFolder = { moveTarget = doc },
+                            onEditTags = {
+                                tagsTarget = doc
+                                tagsDraft = doc.tags
+                                newTagInput = ""
+                            },
                             onRename = {
                                 renameTarget = doc
                                 renameDraft = doc.title
                             },
-                            onDelete = { onDeleteDocument(doc) }
+                            onMoveToTrash = { onMoveToTrash(doc) },
+                            onRestore = { onRestoreFromTrash(doc) },
+                            onDeleteForever = { onDeletePermanently(doc) }
                         )
                     }
                 }
@@ -404,79 +543,81 @@ fun LibraryScreen(
             )
         }
 
-        // Single Sleek Expandable Speed-Dial FAB
-        Column(
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(end = 20.dp, bottom = 20.dp)
-        ) {
-            AnimatedVisibility(
-                visible = fabExpanded,
-                enter = fadeIn(tween(180)) +
-                    slideInVertically(InkFlowMotion.snappySpring()) { it / 2 } +
-                    scaleIn(InkFlowMotion.snappySpring(), initialScale = 0.88f),
-                exit = fadeOut(tween(130)) +
-                    slideOutVertically(tween(140)) { it / 3 } +
-                    scaleOut(tween(130), targetScale = 0.9f)
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    SpeedDialActionPill(
-                        label = "New Notebook",
-                        icon = Icons.AutoMirrored.Rounded.NoteAdd,
-                        iconTint = palette.textPrimary,
-                        iconBg = palette.surfaceSubtle,
-                        onClick = {
-                            fabExpanded = false
-                            onCreateNote(activeFolderId)
-                        }
-                    )
-                    SpeedDialActionPill(
-                        label = "Scan Photos to PDF",
-                        icon = Icons.Rounded.CameraAlt,
-                        iconTint = Color(0xFF1F8A65),
-                        iconBg = Color(0xFF1F8A65).copy(alpha = 0.14f),
-                        onClick = {
-                            fabExpanded = false
-                            onPhotoToPdf(activeFolderId)
-                        }
-                    )
-                    SpeedDialActionPill(
-                        label = "Import PDF",
-                        icon = Icons.Rounded.FolderOpen,
-                        iconTint = palette.accent,
-                        iconBg = palette.accentSoft,
-                        onClick = {
-                            fabExpanded = false
-                            onImportPdf(activeFolderId)
-                        }
-                    )
-                }
-            }
-
-            // Primary + FAB
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = if (darkMode) palette.accent else palette.textPrimary,
-                shadowElevation = 10.dp,
+        // Single Sleek Expandable Speed-Dial FAB (hidden in Trash view)
+        if (!isTrashView) {
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
-                    .size(56.dp)
-                    .bounceClick(pressedScale = 0.90f) { fabExpanded = !fabExpanded }
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 20.dp, bottom = 20.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = if (fabExpanded) "Close menu" else "Create or import",
-                        tint = Color.White,
-                        modifier = Modifier
-                            .size(26.dp)
-                            .rotate(fabRotation)
-                    )
+                AnimatedVisibility(
+                    visible = fabExpanded,
+                    enter = fadeIn(tween(180)) +
+                        slideInVertically(InkFlowMotion.snappySpring()) { it / 2 } +
+                        scaleIn(InkFlowMotion.snappySpring(), initialScale = 0.88f),
+                    exit = fadeOut(tween(130)) +
+                        slideOutVertically(tween(140)) { it / 3 } +
+                        scaleOut(tween(130), targetScale = 0.9f)
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SpeedDialActionItem(
+                            label = "New Notebook",
+                            icon = Icons.AutoMirrored.Rounded.NoteAdd,
+                            iconTint = palette.textPrimary,
+                            iconBg = palette.surfaceSubtle,
+                            onClick = {
+                                fabExpanded = false
+                                onCreateNote(activeFolderId)
+                            }
+                        )
+                        SpeedDialActionItem(
+                            label = "Scan Photos to PDF",
+                            icon = Icons.Rounded.CameraAlt,
+                            iconTint = Color(0xFF1F8A65),
+                            iconBg = Color(0xFF1F8A65).copy(alpha = 0.14f),
+                            onClick = {
+                                fabExpanded = false
+                                onPhotoToPdf(activeFolderId)
+                            }
+                        )
+                        SpeedDialActionItem(
+                            label = "Import PDF",
+                            icon = Icons.Rounded.FolderOpen,
+                            iconTint = palette.accent,
+                            iconBg = palette.accentSoft,
+                            onClick = {
+                                fabExpanded = false
+                                onImportPdf(activeFolderId)
+                            }
+                        )
+                    }
+                }
+
+                // Primary + FAB
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (darkMode) palette.accent else palette.textPrimary,
+                    shadowElevation = 10.dp,
+                    modifier = Modifier
+                        .size(56.dp)
+                        .bounceClick(pressedScale = 0.90f) { fabExpanded = !fabExpanded }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = if (fabExpanded) "Close menu" else "Create or import",
+                            tint = Color.White,
+                            modifier = Modifier
+                                .size(26.dp)
+                                .rotate(fabRotation)
+                        )
+                    }
                 }
             }
         }
@@ -492,7 +633,7 @@ fun LibraryScreen(
                     value = renameDraft,
                     onValueChange = { renameDraft = it },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(10.dp),
                     label = { Text("Title") }
                 )
             },
@@ -508,6 +649,75 @@ fun LibraryScreen(
         )
     }
 
+    // Manage Tags Dialog
+    tagsTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { tagsTarget = null },
+            title = { Text("Tags — ${target.title}", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        (PRESET_TAGS + tagsDraft).distinct().forEach { tag ->
+                            val selected = tagsDraft.any { it.equals(tag, ignoreCase = true) }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) palette.accent else palette.surfaceSubtle)
+                                    .clickable {
+                                        tagsDraft = if (selected) {
+                                            tagsDraft.filterNot { it.equals(tag, ignoreCase = true) }
+                                        } else {
+                                            tagsDraft + tag
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "#$tag",
+                                    color = if (selected) Color.White else palette.textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = newTagInput,
+                            onValueChange = { newTagInput = it },
+                            singleLine = true,
+                            placeholder = { Text("Add custom tag…", fontSize = 13.sp) },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = {
+                            val clean = newTagInput.trim().removePrefix("#")
+                            if (clean.isNotEmpty() && tagsDraft.none { it.equals(clean, ignoreCase = true) }) {
+                                tagsDraft = tagsDraft + clean
+                            }
+                            newTagInput = ""
+                        }) { Text("Add") }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onUpdateTags(target, tagsDraft)
+                    tagsTarget = null
+                }) { Text("Save", fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { tagsTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
+
     // Create Folder Dialog
     if (createFolderOpen) {
         AlertDialog(
@@ -519,7 +729,7 @@ fun LibraryScreen(
                         value = newFolderName,
                         onValueChange = { newFolderName = it },
                         singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(10.dp),
                         label = { Text("Folder name") }
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -533,12 +743,12 @@ fun LibraryScreen(
                             Box(
                                 modifier = Modifier
                                     .size((26 * scale).dp)
-                                    .clip(CircleShape)
+                                    .clip(RoundedCornerShape(7.dp))
                                     .background(Color(c))
                                     .border(
                                         width = if (isSelected) 2.5.dp else 1.dp,
                                         color = if (isSelected) palette.textPrimary else palette.border,
-                                        shape = CircleShape
+                                        shape = RoundedCornerShape(7.dp)
                                     )
                                     .clickable { newFolderColor = c }
                             )
@@ -575,7 +785,7 @@ fun LibraryScreen(
                         color = if (target.folderId == null) palette.accent else palette.textPrimary,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(9.dp))
                             .background(if (target.folderId == null) palette.accentSoft else Color.Transparent)
                             .clickable {
                                 onMoveToFolder(target, null)
@@ -590,7 +800,7 @@ fun LibraryScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(9.dp))
                                 .background(if (isCurrent) palette.accentSoft else Color.Transparent)
                                 .clickable {
                                     onMoveToFolder(target, fld.id)
@@ -601,7 +811,7 @@ fun LibraryScreen(
                             Box(
                                 modifier = Modifier
                                     .size(9.dp)
-                                    .clip(CircleShape)
+                                    .clip(RoundedCornerShape(3.dp))
                                     .background(Color(fld.colorArgb))
                             )
                             Text(
@@ -619,10 +829,29 @@ fun LibraryScreen(
             }
         )
     }
+
+    // Confirm Empty Trash Dialog
+    if (confirmEmptyTrash) {
+        AlertDialog(
+            onDismissRequest = { confirmEmptyTrash = false },
+            title = { Text("Empty Trash?", fontWeight = FontWeight.SemiBold) },
+            text = { Text("Permanently delete all ${trashedDocs.size} items in Trash? This cannot be undone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmEmptyTrash = false
+                    onEmptyTrash()
+                    selectedFilter = "ALL"
+                }) { Text("Delete Forever", color = palette.danger, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmEmptyTrash = false }) { Text("Cancel") }
+            }
+        )
+    }
 }
 
 @Composable
-private fun HeaderIconCircle(
+private fun HeaderIconSquare(
     icon: ImageVector,
     contentDescription: String,
     active: Boolean,
@@ -653,7 +882,7 @@ private fun HeaderIconCircle(
 }
 
 @Composable
-private fun SpeedDialActionPill(
+private fun SpeedDialActionItem(
     label: String,
     icon: ImageVector,
     iconTint: Color,
@@ -694,7 +923,7 @@ private fun SpeedDialActionPill(
 }
 
 @Composable
-private fun FilterChipPill(
+private fun FilterChipSquare(
     label: String,
     selected: Boolean,
     dotColor: Color?,
@@ -752,13 +981,17 @@ private fun DocumentPreviewCard(
     modifier: Modifier = Modifier,
     doc: DocumentMeta,
     folder: FolderMeta?,
+    isTrash: Boolean,
     thumbFile: File,
     refreshKey: Int,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     onMoveToFolder: () -> Unit,
+    onEditTags: () -> Unit,
     onRename: () -> Unit,
-    onDelete: () -> Unit
+    onMoveToTrash: () -> Unit,
+    onRestore: () -> Unit,
+    onDeleteForever: () -> Unit
 ) {
     val palette = LocalInkFlowPalette.current
     var menuExpanded by remember { mutableStateOf(false) }
@@ -773,6 +1006,14 @@ private fun DocumentPreviewCard(
         SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(doc.updatedAt))
     }
 
+    val sizeLabel = remember(doc.fileSizeBytes) {
+        when {
+            doc.fileSizeBytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", doc.fileSizeBytes / (1024.0 * 1024.0))
+            doc.fileSizeBytes >= 1024L -> "${doc.fileSizeBytes / 1024L} KB"
+            else -> ""
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -785,13 +1026,13 @@ private fun DocumentPreviewCard(
                 .aspectRatio(0.75f)
                 .shadow(
                     elevation = if (palette.isDark) 6.dp else 8.dp,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     ambientColor = Color.Black.copy(alpha = 0.14f),
                     spotColor = Color.Black.copy(alpha = 0.18f)
                 )
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(Color(0xFFFCFBF8))
-                .border(0.75.dp, palette.border, RoundedCornerShape(14.dp))
+                .border(0.75.dp, palette.border, RoundedCornerShape(12.dp))
         ) {
             if (thumbBitmap != null) {
                 Image(
@@ -802,7 +1043,6 @@ private fun DocumentPreviewCard(
                 )
             }
 
-            // Subtle bottom depth vignette so white paper corners feel grounded
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -820,7 +1060,7 @@ private fun DocumentPreviewCard(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(8.dp)
-                    .clip(RoundedCornerShape(7.dp))
+                    .clip(RoundedCornerShape(6.dp))
                     .background(Color(0xCC17181C))
                     .padding(horizontal = 7.dp, vertical = 3.dp)
             ) {
@@ -835,7 +1075,7 @@ private fun DocumentPreviewCard(
 
             // Animated Pin Badge
             androidx.compose.animation.AnimatedVisibility(
-                visible = doc.pinned,
+                visible = doc.pinned && !isTrash,
                 enter = scaleIn(InkFlowMotion.bouncySpring()) + fadeIn(),
                 exit = scaleOut(tween(120)) + fadeOut(),
                 modifier = Modifier
@@ -859,7 +1099,7 @@ private fun DocumentPreviewCard(
             }
         }
 
-        // Clean editorial caption row below the paper sheet (GoodNotes / Samsung Notes style)
+        // Editorial caption row below paper sheet
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -881,27 +1121,46 @@ private fun DocumentPreviewCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    if (folder != null) {
+                    if (folder != null && !isTrash) {
                         Box(
                             modifier = Modifier
                                 .size(6.dp)
                                 .clip(CircleShape)
                                 .background(Color(folder.colorArgb))
                         )
-                        Text(
-                            text = "${folder.name} · $dateStr",
-                            color = palette.textMuted,
-                            fontSize = 11.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    } else {
-                        Text(
-                            text = dateStr,
-                            color = palette.textMuted,
-                            fontSize = 11.5.sp,
-                            maxLines = 1
-                        )
+                    }
+                    val subtitle = buildString {
+                        if (folder != null && !isTrash) append("${folder.name} · ")
+                        append(dateStr)
+                        if (sizeLabel.isNotEmpty()) append(" · $sizeLabel")
+                    }
+                    Text(
+                        text = subtitle,
+                        color = palette.textMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (doc.tags.isNotEmpty() && !isTrash) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        doc.tags.take(2).forEach { tag ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(palette.accentSoft)
+                                    .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                            ) {
+                                Text(
+                                    text = "#$tag",
+                                    color = palette.accent,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -919,34 +1178,60 @@ private fun DocumentPreviewCard(
                     )
                 }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                    DropdownMenuItem(
-                        text = { Text(if (doc.pinned) "Unpin" else "Pin to top") },
-                        onClick = {
-                            menuExpanded = false
-                            onTogglePin()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Move to Folder") },
-                        onClick = {
-                            menuExpanded = false
-                            onMoveToFolder()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Rename") },
-                        onClick = {
-                            menuExpanded = false
-                            onRename()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Delete", color = palette.danger) },
-                        onClick = {
-                            menuExpanded = false
-                            onDelete()
-                        }
-                    )
+                    if (isTrash) {
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Rounded.RestoreFromTrash, contentDescription = null) },
+                            text = { Text("Restore") },
+                            onClick = {
+                                menuExpanded = false
+                                onRestore()
+                            }
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = palette.danger) },
+                            text = { Text("Delete Forever", color = palette.danger) },
+                            onClick = {
+                                menuExpanded = false
+                                onDeleteForever()
+                            }
+                        )
+                    } else {
+                        DropdownMenuItem(
+                            text = { Text(if (doc.pinned) "Unpin" else "Pin to top") },
+                            onClick = {
+                                menuExpanded = false
+                                onTogglePin()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Manage Tags") },
+                            onClick = {
+                                menuExpanded = false
+                                onEditTags()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Move to Folder") },
+                            onClick = {
+                                menuExpanded = false
+                                onMoveToFolder()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Rename") },
+                            onClick = {
+                                menuExpanded = false
+                                onRename()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Move to Trash", color = palette.danger) },
+                            onClick = {
+                                menuExpanded = false
+                                onMoveToTrash()
+                            }
+                        )
+                    }
                 }
             }
         }

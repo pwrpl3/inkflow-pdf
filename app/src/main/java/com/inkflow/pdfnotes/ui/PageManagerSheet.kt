@@ -19,26 +19,33 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.RotateRight
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,34 +56,40 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.inkflow.pdfnotes.model.PageEntry
+import com.inkflow.pdfnotes.model.PdfOutlineItem
 import com.inkflow.pdfnotes.pdf.PdfEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Full-screen Page Manager & Bookmarks overlay:
- * - Filter All Pages vs ★ Bookmarked Study Pages
- * - Insert blank note pages between PDF pages
- * - Rotate pages 90°, Move Up / Down to reorder, Delete page, Star/Bookmark page
+ * Full-screen Page Manager, Smart Bookmarks & PDF Table of Contents overlay:
+ * - All Pages grid (jump, insert blank, rotate 90°, reorder, delete, star)
+ * - Smart Bookmarks with custom titles (e.g., "Ch. 4 Formulas", "Exam Review")
+ * - Embedded PDF Table of Contents (/Outlines) chapter navigation
  */
 @Composable
 fun PageManagerOverlay(
     pages: List<PageEntry>,
     currentPageIndex: Int,
+    outlineItems: List<PdfOutlineItem>,
     pdfEngine: PdfEngine,
     darkMode: Boolean,
     onJumpToPage: (Int) -> Unit,
     onToggleBookmark: (Int) -> Unit,
+    onUpdateBookmarkTitle: (Int, String?) -> Unit,
     onInsertBlankAfter: (Int) -> Unit,
     onRotatePage: (Int) -> Unit,
     onMovePage: (from: Int, to: Int) -> Unit,
     onDeletePage: (Int) -> Unit,
     onClose: () -> Unit
 ) {
-    var bookmarksOnly by remember { mutableStateOf(false) }
+    var activeTab by remember { mutableIntStateOf(0) } // 0=All, 1=Bookmarks, 2=Outline
+    var editingBookmarkPage by remember { mutableStateOf<Int?>(null) }
+    var bookmarkTitleDraft by remember { mutableStateOf("") }
 
     val palette = LocalInkFlowPalette.current
     val bg = palette.background.copy(alpha = 0.97f)
@@ -86,8 +99,9 @@ fun PageManagerOverlay(
     val textMuted = palette.textMuted
     val accent = palette.accent
 
-    val displayedIndices = remember(pages, bookmarksOnly) {
-        pages.indices.filter { !bookmarksOnly || pages[it].bookmarked }
+    val bookmarkedCount = remember(pages) { pages.count { it.bookmarked } }
+    val displayedIndices = remember(pages, activeTab) {
+        if (activeTab == 1) pages.indices.filter { pages[it].bookmarked } else pages.indices.toList()
     }
 
     Column(
@@ -100,12 +114,12 @@ fun PageManagerOverlay(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Pages & Bookmarks", color = textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("Pages & Outline", color = textPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                 Text("(${pages.size})", color = textMuted, fontSize = 14.sp)
             }
             IconButton(onClick = onClose) {
@@ -113,20 +127,25 @@ fun PageManagerOverlay(
             }
         }
 
-        // All vs Bookmarks toggle pills
+        // Tabs: All Pages | ★ Bookmarks | Contents (TOC)
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listOf(false to "All Pages", true to "★ Bookmarks (${pages.count { it.bookmarked }})").forEach { (isBm, label) ->
-                val selected = bookmarksOnly == isBm
+            val tabs = listOf(
+                0 to "All Pages",
+                1 to "★ Bookmarks ($bookmarkedCount)",
+                2 to if (outlineItems.isNotEmpty()) "Contents (${outlineItems.size})" else "Contents"
+            )
+            tabs.forEach { (idx, label) ->
+                val selected = activeTab == idx
                 Surface(
                     shape = RoundedCornerShape(9.dp),
                     color = if (selected) accent.copy(alpha = 0.16f) else cardBg,
                     modifier = Modifier
                         .border(1.dp, if (selected) accent else borderColor, RoundedCornerShape(9.dp))
                         .clip(RoundedCornerShape(9.dp))
-                        .clickable { bookmarksOnly = isBm }
+                        .clickable { activeTab = idx }
                 ) {
                     Text(
                         text = label,
@@ -139,7 +158,67 @@ fun PageManagerOverlay(
             }
         }
 
-        if (displayedIndices.isEmpty()) {
+        if (activeTab == 2) {
+            // PDF Table of Contents (/Outlines)
+            if (outlineItems.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize().padding(32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "This PDF does not include an embedded Table of Contents.\nYou can add named ★ Bookmarks on any page instead.",
+                        color = textMuted,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp
+                    )
+                }
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(outlineItems) { item ->
+                        // Map original PDF source page index to current PageEntry index (accounts for inserted pages)
+                        val targetDisplayIdx = pages.indexOfFirst { it.sourcePdfPageIndex == item.pageIndex }
+                            .takeIf { it >= 0 } ?: item.pageIndex.coerceIn(0, pages.lastIndex)
+                        val isCurrent = targetDisplayIdx == currentPageIndex
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isCurrent) palette.accentSoft else cardBg,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = (item.level * 16).dp)
+                                .border(1.dp, if (isCurrent) accent else borderColor, RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onJumpToPage(targetDisplayIdx) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = item.title,
+                                    color = if (isCurrent) accent else textPrimary,
+                                    fontSize = if (item.level == 0) 13.5.sp else 12.5.sp,
+                                    fontWeight = if (item.level == 0) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(end = 10.dp)
+                                )
+                                Text(
+                                    text = "p. ${targetDisplayIdx + 1}",
+                                    color = if (isCurrent) accent else textMuted,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (displayedIndices.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("No bookmarked pages yet. Tap ★ on any page to bookmark it.", color = textMuted, fontSize = 13.sp)
             }
@@ -164,16 +243,16 @@ fun PageManagerOverlay(
                     }
 
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = cardBg,
                         modifier = Modifier
                             .fillMaxWidth()
                             .border(
                                 width = if (pageIdx == currentPageIndex) 2.dp else 1.dp,
                                 color = if (pageIdx == currentPageIndex) accent else borderColor,
-                                shape = RoundedCornerShape(14.dp)
+                                shape = RoundedCornerShape(12.dp)
                             )
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable { onJumpToPage(pageIdx) }
                     ) {
                         Column {
@@ -184,7 +263,7 @@ fun PageManagerOverlay(
                                     .background(Color(0xFFFCFBF9)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (thumb != null) {
+                                if (thumb != null && !thumb!!.isRecycled) {
                                     Image(
                                         bitmap = thumb!!.asImageBitmap(),
                                         contentDescription = "Page ${pageIdx + 1}",
@@ -193,21 +272,24 @@ fun PageManagerOverlay(
                                     )
                                 } else {
                                     Text(
-                                        text = entry.template.label,
+                                        text = when {
+                                            entry.imagePageFileName != null -> "Photo Page"
+                                            entry.sourcePdfPageIndex == null -> "${entry.template.label}\nNote Page"
+                                            else -> "Page ${pageIdx + 1}"
+                                        },
                                         color = Color(0xFF647084),
-                                        fontSize = 12.sp
+                                        fontSize = 11.sp
                                     )
                                 }
 
+                                // Page number badge
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),
-                                    color = if (entry.sourcePdfPageIndex != null) accent else Color(0xFF18181B),
-                                    modifier = Modifier
-                                        .align(Alignment.TopStart)
-                                        .padding(6.dp)
+                                    color = if (pageIdx == currentPageIndex) accent else Color(0xCC18181B),
+                                    modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
                                 ) {
                                     Text(
-                                        text = "P${pageIdx + 1}" + if (entry.rotationDeg != 0) " · ${entry.rotationDeg}°" else "",
+                                        text = "${pageIdx + 1}",
                                         color = Color.White,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
@@ -215,54 +297,88 @@ fun PageManagerOverlay(
                                     )
                                 }
 
+                                // Bookmark star toggle
                                 IconButton(
                                     onClick = { onToggleBookmark(pageIdx) },
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .size(30.dp)
+                                    modifier = Modifier.align(Alignment.TopEnd).size(30.dp)
                                 ) {
                                     Icon(
-                                        if (entry.bookmarked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                        imageVector = if (entry.bookmarked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                                         contentDescription = "Bookmark",
-                                        tint = if (entry.bookmarked) Color(0xFFD97706) else Color(0xFF647084),
+                                        tint = if (entry.bookmarked) palette.warmAccent else Color(0xFF647084),
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
 
-                            // Action strip: Insert blank, Rotate, Up, Down, Delete
+                            // Custom Smart Bookmark title row when bookmarked
+                            if (entry.bookmarked) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(palette.warmAccent.copy(alpha = 0.10f))
+                                        .clickable {
+                                            editingBookmarkPage = pageIdx
+                                            bookmarkTitleDraft = entry.bookmarkTitle.orEmpty()
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = entry.bookmarkTitle?.takeIf { it.isNotBlank() } ?: "Add bookmark title…",
+                                        color = if (entry.bookmarkTitle.isNullOrBlank()) textMuted else textPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (entry.bookmarkTitle.isNullOrBlank()) FontWeight.Normal else FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(Icons.Rounded.Edit, contentDescription = "Name bookmark", tint = palette.warmAccent, modifier = Modifier.size(13.dp))
+                                }
+                            }
+
+                            // Compact page actions row
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 2.dp, vertical = 2.dp),
-                                horizontalArrangement = Arrangement.SpaceEvenly
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 IconButton(onClick = { onInsertBlankAfter(pageIdx) }, modifier = Modifier.size(28.dp)) {
-                                    Icon(Icons.Rounded.Add, contentDescription = "Insert Blank After", tint = accent, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Rounded.Add, contentDescription = "Insert blank after", tint = accent, modifier = Modifier.size(16.dp))
                                 }
                                 IconButton(onClick = { onRotatePage(pageIdx) }, modifier = Modifier.size(28.dp)) {
-                                    Icon(Icons.Rounded.RotateRight, contentDescription = "Rotate 90°", tint = textPrimary, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.AutoMirrored.Rounded.RotateRight, contentDescription = "Rotate 90°", tint = textPrimary, modifier = Modifier.size(16.dp))
                                 }
                                 IconButton(
                                     enabled = pageIdx > 0,
                                     onClick = { onMovePage(pageIdx, pageIdx - 1) },
                                     modifier = Modifier.size(28.dp)
                                 ) {
-                                    Icon(Icons.Rounded.ArrowUpward, contentDescription = "Move Up", tint = if (pageIdx > 0) textPrimary else textMuted.copy(alpha = 0.3f), modifier = Modifier.size(15.dp))
+                                    Icon(
+                                        Icons.Rounded.ArrowUpward,
+                                        contentDescription = "Move Up",
+                                        tint = if (pageIdx > 0) textPrimary else textMuted.copy(alpha = 0.3f),
+                                        modifier = Modifier.size(15.dp)
+                                    )
                                 }
                                 IconButton(
                                     enabled = pageIdx < pages.lastIndex,
                                     onClick = { onMovePage(pageIdx, pageIdx + 1) },
                                     modifier = Modifier.size(28.dp)
                                 ) {
-                                    Icon(Icons.Rounded.ArrowDownward, contentDescription = "Move Down", tint = if (pageIdx < pages.lastIndex) textPrimary else textMuted.copy(alpha = 0.3f), modifier = Modifier.size(15.dp))
+                                    Icon(
+                                        Icons.Rounded.ArrowDownward,
+                                        contentDescription = "Move Down",
+                                        tint = if (pageIdx < pages.lastIndex) textPrimary else textMuted.copy(alpha = 0.3f),
+                                        modifier = Modifier.size(15.dp)
+                                    )
                                 }
-                                IconButton(
-                                    enabled = pages.size > 1,
-                                    onClick = { onDeletePage(pageIdx) },
-                                    modifier = Modifier.size(28.dp)
-                                ) {
-                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = if (pages.size > 1) Color(0xFFDC2626) else textMuted.copy(alpha = 0.25f), modifier = Modifier.size(16.dp))
+                                if (pages.size > 1) {
+                                    IconButton(onClick = { onDeletePage(pageIdx) }, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete Page", tint = palette.danger, modifier = Modifier.size(16.dp))
+                                    }
                                 }
                             }
                         }
@@ -270,5 +386,31 @@ fun PageManagerOverlay(
                 }
             }
         }
+    }
+
+    editingBookmarkPage?.let { targetIdx ->
+        AlertDialog(
+            onDismissRequest = { editingBookmarkPage = null },
+            title = { Text("Bookmark Title (Page ${targetIdx + 1})", fontWeight = FontWeight.SemiBold) },
+            text = {
+                OutlinedTextField(
+                    value = bookmarkTitleDraft,
+                    onValueChange = { bookmarkTitleDraft = it },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    placeholder = { Text("e.g., Chapter 4 Formulas") },
+                    label = { Text("Title") }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onUpdateBookmarkTitle(targetIdx, bookmarkTitleDraft.trim().ifEmpty { null })
+                    editingBookmarkPage = null
+                }) { Text("Save", fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingBookmarkPage = null }) { Text("Cancel") }
+            }
+        )
     }
 }

@@ -293,6 +293,122 @@ class PdfEngine(private val context: Context) {
     }
 
     /**
+     * Exports a single page (PDF, Photo, or Note) with all annotations as a crisp high-res PNG image.
+     */
+    fun exportPageAsPng(
+        outputUri: Uri,
+        pageIndex: Int,
+        pages: List<PageEntry>,
+        strokesByPage: Map<Int, List<VectorStroke>>,
+        objectsByPage: Map<Int, List<CanvasObject>>,
+        imageLoader: (String) -> Bitmap?,
+        darkModeForNotes: Boolean,
+        sourcePdfFileOverride: File? = null
+    ): Result<Unit> {
+        return runCatching {
+            val entry = pages.getOrNull(pageIndex) ?: error("Invalid page index")
+            val size = computeDisplaySizes(pages).getOrNull(pageIndex) ?: PageSize(595f, 842f)
+            val pageStrokes = strokesByPage[pageIndex].orEmpty()
+            val pageObjs = objectsByPage[pageIndex].orEmpty()
+
+            val scale = minOf(2.5f, 2400f / size.width.coerceAtLeast(1f), 3400f / size.height.coerceAtLeast(1f))
+            val bmpW = (size.width * scale).toInt().coerceIn(400, 2400)
+            val bmpH = (size.height * scale).toInt().coerceIn(400, 3400)
+            val outBmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+            try {
+                outBmp.eraseColor(Color.WHITE)
+                val canvas = android.graphics.Canvas(outBmp)
+                val pdfSource = sourcePdfFileOverride ?: sourceFile
+                val srcIdx = entry.sourcePdfPageIndex
+                val imgPageName = entry.imagePageFileName
+
+                if (pdfSource != null && pdfSource.exists() && srcIdx != null) {
+                    val pfd = ParcelFileDescriptor.open(pdfSource, ParcelFileDescriptor.MODE_READ_ONLY)
+                    try {
+                        PdfRenderer(pfd).use { r ->
+                            if (srcIdx in 0 until r.pageCount) {
+                                if (entry.rotationDeg % 360 == 0) {
+                                    r.openPage(srcIdx).use { p ->
+                                        p.render(outBmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                                    }
+                                } else {
+                                    val rawBmp = r.openPage(srcIdx).use { p ->
+                                        val rw = if (entry.rotationDeg % 180 != 0) bmpH else bmpW
+                                        val rh = if (entry.rotationDeg % 180 != 0) bmpW else bmpH
+                                        Bitmap.createBitmap(rw, rh, Bitmap.Config.ARGB_8888).apply {
+                                            eraseColor(Color.WHITE)
+                                            p.render(this, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                                        }
+                                    }
+                                    try {
+                                        val m = Matrix().apply { postRotate(entry.rotationDeg.toFloat()) }
+                                        val rotBmp = Bitmap.createBitmap(rawBmp, 0, 0, rawBmp.width, rawBmp.height, m, true)
+                                        try {
+                                            canvas.drawBitmap(rotBmp, null, RectF(0f, 0f, bmpW.toFloat(), bmpH.toFloat()), null)
+                                        } finally {
+                                            if (rotBmp !== rawBmp) rotBmp.recycle()
+                                        }
+                                    } finally {
+                                        rawBmp.recycle()
+                                    }
+                                }
+                            }
+                        }
+                    } finally {
+                        pfd.close()
+                    }
+                    canvas.save()
+                    canvas.scale(bmpW / size.width, bmpH / size.height)
+                    StrokeRenderer.drawCanvasObjects(canvas, pageObjs, imageLoader, invertForDarkPaper = false)
+                    StrokeRenderer.drawStrokesLayered(canvas, pageStrokes, invertForDarkPaper = false)
+                    canvas.restore()
+                } else if (imgPageName != null) {
+                    canvas.save()
+                    canvas.scale(bmpW / size.width, bmpH / size.height)
+                    val photoBmp = imageLoader(imgPageName)
+                    if (photoBmp != null && !photoBmp.isRecycled) {
+                        canvas.save()
+                        if (entry.rotationDeg != 0) {
+                            canvas.translate(size.width * 0.5f, size.height * 0.5f)
+                            canvas.rotate(entry.rotationDeg.toFloat())
+                            canvas.translate(-size.width * 0.5f, -size.height * 0.5f)
+                        }
+                        val pad = 8f
+                        val availW = size.width - pad * 2f
+                        val availH = size.height - pad * 2f
+                        val sc = minOf(availW / photoBmp.width.coerceAtLeast(1), availH / photoBmp.height.coerceAtLeast(1))
+                        val dw = photoBmp.width * sc
+                        val dh = photoBmp.height * sc
+                        canvas.drawBitmap(
+                            photoBmp,
+                            null,
+                            RectF((size.width - dw) * 0.5f, (size.height - dh) * 0.5f, (size.width + dw) * 0.5f, (size.height + dh) * 0.5f),
+                            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+                        )
+                        canvas.restore()
+                    }
+                    StrokeRenderer.drawCanvasObjects(canvas, pageObjs, imageLoader, invertForDarkPaper = false)
+                    StrokeRenderer.drawStrokesLayered(canvas, pageStrokes, invertForDarkPaper = false)
+                    canvas.restore()
+                } else {
+                    canvas.save()
+                    canvas.scale(bmpW / size.width, bmpH / size.height)
+                    StrokeRenderer.drawPaperTemplate(canvas, size.width, size.height, entry.template, darkModeForNotes)
+                    StrokeRenderer.drawCanvasObjects(canvas, pageObjs, imageLoader, invertForDarkPaper = darkModeForNotes)
+                    StrokeRenderer.drawStrokesLayered(canvas, pageStrokes, invertForDarkPaper = darkModeForNotes)
+                    canvas.restore()
+                }
+
+                context.contentResolver.openOutputStream(outputUri)?.use { out ->
+                    outBmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                } ?: error("Unable to write PNG image")
+            } finally {
+                outBmp.recycle()
+            }
+        }
+    }
+
+    /**
      * Exports a standalone printable PDF of a page's Extra Notes scratchpad!
      */
     fun exportExtraNotesPdf(

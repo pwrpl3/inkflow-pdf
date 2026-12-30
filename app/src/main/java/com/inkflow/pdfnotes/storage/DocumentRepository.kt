@@ -253,8 +253,21 @@ class DocumentRepository(private val context: Context) {
 
     fun listDocuments(): List<DocumentMeta> {
         val dirs = rootDir.listFiles()?.filter { it.isDirectory } ?: return emptyList()
-        return dirs.mapNotNull { dir -> readMeta(File(dir, "meta.json")) }
-            .sortedWith(compareByDescending<DocumentMeta> { it.pinned }.thenByDescending { it.updatedAt })
+        val now = System.currentTimeMillis()
+        val thirtyDaysMs = 30L * 24L * 60L * 60L * 1000L
+
+        fun dirSize(f: File): Long = if (f.isDirectory) {
+            f.listFiles()?.sumOf { dirSize(it) } ?: 0L
+        } else f.length()
+
+        return dirs.mapNotNull { dir ->
+            val meta = readMeta(File(dir, "meta.json")) ?: return@mapNotNull null
+            if (meta.deletedAt != null && (now - meta.deletedAt) > thirtyDaysMs) {
+                dir.deleteRecursively()
+                return@mapNotNull null
+            }
+            meta.copy(fileSizeBytes = dirSize(dir))
+        }.sortedWith(compareByDescending<DocumentMeta> { it.pinned }.thenByDescending { it.updatedAt })
     }
 
     fun importPdf(uri: Uri, folderId: String? = null): Result<DocumentMeta> {
@@ -366,6 +379,30 @@ class DocumentRepository(private val context: Context) {
     fun renameDocument(docId: String, newTitle: String) {
         val existing = readMeta(metaFile(docId)) ?: return
         writeMeta(existing.copy(title = newTitle.trim().ifEmpty { existing.title }, updatedAt = System.currentTimeMillis()))
+    }
+
+    fun updateTags(docId: String, tags: List<String>) {
+        val existing = readMeta(metaFile(docId)) ?: return
+        val cleaned = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        writeMeta(existing.copy(tags = cleaned))
+    }
+
+    fun moveToTrash(docId: String) {
+        val existing = readMeta(metaFile(docId)) ?: return
+        writeMeta(existing.copy(deletedAt = System.currentTimeMillis(), pinned = false))
+    }
+
+    fun restoreFromTrash(docId: String) {
+        val existing = readMeta(metaFile(docId)) ?: return
+        writeMeta(existing.copy(deletedAt = null))
+    }
+
+    fun emptyTrash() {
+        val dirs = rootDir.listFiles()?.filter { it.isDirectory } ?: return
+        for (dir in dirs) {
+            val meta = readMeta(File(dir, "meta.json")) ?: continue
+            if (meta.deletedAt != null) dir.deleteRecursively()
+        }
     }
 
     fun deleteDocument(docId: String) {
@@ -734,9 +771,13 @@ class DocumentRepository(private val context: Context) {
                 put("rot", p.rotationDeg)
                 put("tpl", p.template.name)
                 put("bm", p.bookmarked)
+                put("bmTitle", p.bookmarkTitle ?: JSONObject.NULL)
                 put("ext", p.extraNotePageCount)
             })
         }
+        val tagsArr = JSONArray()
+        for (t in meta.tags) tagsArr.put(t)
+
         val obj = JSONObject().apply {
             put("id", meta.id)
             put("title", meta.title)
@@ -747,6 +788,8 @@ class DocumentRepository(private val context: Context) {
             put("pinned", meta.pinned)
             put("lastPageIndex", meta.lastPageIndex)
             put("pages", pagesArr)
+            put("tags", tagsArr)
+            put("deletedAt", meta.deletedAt ?: JSONObject.NULL)
             put("createdAt", meta.createdAt)
             put("updatedAt", meta.updatedAt)
         }
@@ -774,6 +817,7 @@ class DocumentRepository(private val context: Context) {
                         template = runCatching { PaperTemplate.valueOf(po.optString("tpl", tpl.name)) }
                             .getOrDefault(tpl),
                         bookmarked = po.optBoolean("bm", false),
+                        bookmarkTitle = if (po.isNull("bmTitle")) null else po.optString("bmTitle", "").ifEmpty { null },
                         extraNotePageCount = po.optInt("ext", 0)
                     )
                 }
@@ -782,6 +826,13 @@ class DocumentRepository(private val context: Context) {
                     PageEntry(id = "p_$i", sourcePdfPageIndex = if (isPdf) i else null, template = tpl)
                 }
             }
+
+            val tagsArr = obj.optJSONArray("tags")
+            val tags = if (tagsArr != null) {
+                List(tagsArr.length()) { i -> tagsArr.optString(i, "").trim() }.filter { it.isNotEmpty() }
+            } else emptyList()
+
+            val deletedAt = if (obj.isNull("deletedAt")) null else obj.optLong("deletedAt", -1L).takeIf { it > 0L }
 
             DocumentMeta(
                 id = obj.getString("id"),
@@ -793,6 +844,8 @@ class DocumentRepository(private val context: Context) {
                 pinned = obj.optBoolean("pinned", false),
                 lastPageIndex = obj.optInt("lastPageIndex", 0).coerceAtLeast(0),
                 pages = pages,
+                tags = tags,
+                deletedAt = deletedAt,
                 createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
                 updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
             )

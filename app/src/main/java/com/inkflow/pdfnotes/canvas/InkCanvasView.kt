@@ -198,6 +198,8 @@ class InkCanvasView(context: Context) : View(context) {
     var onSelectionChanged: ((Int) -> Unit)? = null
     var onShapeSnapped: (() -> Unit)? = null
     var onDrawingActiveChanged: ((Boolean) -> Unit)? = null
+    var eyedropperActive: Boolean = false
+    var onColorPicked: ((Int) -> Unit)? = null
 
     private val inkLayerCache = LruCache<Int, InkCacheEntry>(6)
     private val pageRenderNodeCache = LruCache<Int, Pair<Int, Any>>(12)
@@ -1199,6 +1201,20 @@ class InkCanvasView(context: Context) : View(context) {
 
         when (actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (eyedropperActive) {
+                    val sampleBmp = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                    try {
+                        val c = Canvas(sampleBmp)
+                        c.translate(-event.x, -event.y)
+                        draw(c)
+                        val sampled = sampleBmp.getPixel(0, 0) or (0xFF shl 24)
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        onColorPicked?.invoke(sampled)
+                    } finally {
+                        sampleBmp.recycle()
+                    }
+                    return true
+                }
                 scroller.forceFinished(true)
                 hoverWorldX = null
                 hoverWorldY = null

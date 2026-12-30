@@ -83,7 +83,20 @@ data class PageEntry(
     val rotationDeg: Int = 0, // 0, 90, 180, 270
     val template: PaperTemplate = PaperTemplate.DOTTED,
     val bookmarked: Boolean = false,
+    val bookmarkTitle: String? = null,
     val extraNotePageCount: Int = 0
+)
+
+enum class LibrarySortMode(val label: String) {
+    RECENT("Recent"),
+    NAME("Name A–Z"),
+    SIZE("Size")
+}
+
+data class PdfOutlineItem(
+    val title: String,
+    val pageIndex: Int,
+    val level: Int = 0
 )
 
 enum class CanvasObjectType {
@@ -120,6 +133,9 @@ data class DocumentMeta(
     val pinned: Boolean = false,
     val lastPageIndex: Int = 0,
     val pages: List<PageEntry> = emptyList(),
+    val tags: List<String> = emptyList(),
+    val deletedAt: Long? = null,
+    val fileSizeBytes: Long = 0L,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
