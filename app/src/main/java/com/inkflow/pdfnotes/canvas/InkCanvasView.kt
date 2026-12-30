@@ -215,9 +215,15 @@ class InkCanvasView(context: Context) : View(context) {
     private var lastRequestedTier: Int = 0
     private var notifiedStylus = false
 
-    // Stylus double-tap / side-button debounce
+    // Stylus double-tap / side-button debounce & Smart Palm Rejection state
     private var lastStylusGestureTimeMs = 0L
     private var lastHoverButtonState = 0
+    private var lastStylusActivityMs = 0L
+    private var isStylusHovering = false
+    private var activePointerIsStylus = false
+    private var panSlopPassed = false
+    private var panStartOffsetX = 0f
+    private var panStartOffsetY = 0f
 
     // Inertial scroll
     private val scroller = OverScroller(context)
@@ -1114,10 +1120,46 @@ class InkCanvasView(context: Context) : View(context) {
         }
     }
 
+    private fun isStylusTool(toolType: Int): Boolean =
+        toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
+
+    private fun isStylusRecentlyActive(): Boolean =
+        isStylusHovering || (System.currentTimeMillis() - lastStylusActivityMs) < 750L
+
+    private fun isPalmContact(event: MotionEvent, idx: Int): Boolean {
+        if (idx !in 0 until event.pointerCount) return false
+        val t = event.getToolType(idx)
+        if (isStylusTool(t)) return false
+        if (t == MotionEvent.TOOL_TYPE_UNKNOWN) return true
+        val density = resources.displayMetrics.density
+        val major = event.getTouchMajor(idx)
+        val size = event.getSize(idx)
+        // A fingertip is typically 12-26dp; a resting palm or side of hand is much wider
+        return major > 42f * density || size > 0.13f
+    }
+
     override fun onHoverEvent(event: MotionEvent): Boolean {
         val toolType = event.getToolType(0)
-        if (toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_ERASER) {
+        if (!isStylusTool(toolType)) {
             return super.onHoverEvent(event)
+        }
+
+        // Track stylus proximity for Smart Palm Rejection even when hover cursor is disabled
+        when (event.actionMasked) {
+            MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
+                isStylusHovering = true
+                lastStylusActivityMs = System.currentTimeMillis()
+                // If an accidental palm pan was active when the stylus entered proximity, cancel it
+                if (toolConfig.palmRejection && isPanning && !activePointerIsStylus) {
+                    isPanning = false
+                    panSlopPassed = false
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                }
+            }
+            MotionEvent.ACTION_HOVER_EXIT -> {
+                isStylusHovering = false
+                lastStylusActivityMs = System.currentTimeMillis()
+            }
         }
 
         // Detect Focus Pen Pro hover button rising edge (when HyperOS flips buttonState during hover)
@@ -1167,18 +1209,22 @@ class InkCanvasView(context: Context) : View(context) {
                 gestureDownX = event.x
                 gestureDownY = event.y
 
-                // Check if user grabbed the Ruler body directly with a finger
                 val toolType = event.getToolType(0)
-                val isStylus = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
-                if (rulerVisible && !isStylus && isPointOnRulerBody(event.x, event.y)) {
+                val isStylus = isStylusTool(toolType)
+
+                // Check if user grabbed the Ruler body directly with a finger
+                if (rulerVisible && !isStylus && !isPalmContact(event, 0) && isPointOnRulerBody(event.x, event.y)) {
                     isDraggingRuler = true
                     activePointerId = event.getPointerId(0)
+                    activePointerIsStylus = false
                     lastRulerDragX = event.x
                     lastRulerDragY = event.y
                     return true
                 }
 
                 if (isStylus) {
+                    lastStylusActivityMs = System.currentTimeMillis()
+                    activePointerIsStylus = true
                     requestUnbufferedDispatch(event)
                     if (!notifiedStylus) {
                         notifiedStylus = true
@@ -1186,6 +1232,16 @@ class InkCanvasView(context: Context) : View(context) {
                     }
                     if (isStylusButtonPressed(event) && toolConfig.stylusButtonAction == StylusButtonAction.UNDO) {
                         onTwoFingerTapUndo?.invoke()
+                        return true
+                    }
+                } else {
+                    activePointerIsStylus = false
+                    // Smart Palm Rejection: completely ignore palm/hand contact or any touch while stylus is hovering/writing
+                    if (toolConfig.palmRejection && (isStylusRecentlyActive() || isPalmContact(event, 0))) {
+                        isPanning = false
+                        isPinching = false
+                        panSlopPassed = false
+                        activePointerId = MotionEvent.INVALID_POINTER_ID
                         return true
                     }
                 }
@@ -1196,6 +1252,9 @@ class InkCanvasView(context: Context) : View(context) {
                 activePointerId = event.getPointerId(0)
                 if (shouldPan) {
                     isPanning = true
+                    panSlopPassed = false
+                    panStartOffsetX = offsetX
+                    panStartOffsetY = offsetY
                     lastPanX = event.x
                     lastPanY = event.y
                     velocityTracker?.recycle()
@@ -1208,6 +1267,55 @@ class InkCanvasView(context: Context) : View(context) {
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
+                val newIdx = event.actionIndex
+                val newToolType = event.getToolType(newIdx)
+                val newIsStylus = isStylusTool(newToolType)
+
+                // Case 1: Stylus just landed while a palm/hand was already resting on the screen!
+                // Abort any accidental palm pan/pinch, restore tiny palm drift if it just happened, and start drawing.
+                if (newIsStylus) {
+                    lastStylusActivityMs = System.currentTimeMillis()
+                    requestUnbufferedDispatch(event)
+                    if (!notifiedStylus) {
+                        notifiedStylus = true
+                        onStylusDetected?.invoke()
+                    }
+                    val hadRecentPalmPan = isPanning && (System.currentTimeMillis() - gestureStartTime) < 400L
+                    isPanning = false
+                    isPinching = false
+                    panSlopPassed = false
+                    velocityTracker?.recycle()
+                    velocityTracker = null
+                    if (hadRecentPalmPan) {
+                        offsetX = panStartOffsetX
+                        offsetY = panStartOffsetY
+                        clampViewport()
+                        invalidate()
+                    }
+                    activePointerId = event.getPointerId(newIdx)
+                    activePointerIsStylus = true
+                    if (toolConfig.activeTool == ToolType.PAN) {
+                        isPanning = true
+                        panSlopPassed = true
+                        lastPanX = event.getX(newIdx)
+                        lastPanY = event.getY(newIdx)
+                    } else {
+                        tempStylusTool = resolveStylusOverrideTool(event, newToolType)
+                        beginToolAction(event, newIdx)
+                    }
+                    return true
+                }
+
+                // Case 2: Stylus is ALREADY drawing and user's palm/hand just touched down -> IGNORE palm!
+                if (activePointerIsStylus) {
+                    return true
+                }
+
+                // Case 3: Palm Rejection ON and stylus is hovering/recently active OR this contact is a palm -> IGNORE!
+                if (toolConfig.palmRejection && (isStylusRecentlyActive() || isPalmContact(event, newIdx) || isPalmContact(event, 0))) {
+                    return true
+                }
+
                 maxPointerCountInGesture = max(maxPointerCountInGesture, pointerCount)
                 if (isDraggingRuler && pointerCount >= 2) {
                     isRotatingRuler = true
@@ -1219,6 +1327,7 @@ class InkCanvasView(context: Context) : View(context) {
                 if (pointerCount >= 2) {
                     cancelActiveAction()
                     isPanning = false
+                    panSlopPassed = false
                     isPinching = true
                     scroller.forceFinished(true)
                     lastPinchDist = spacing(event)
@@ -1231,6 +1340,27 @@ class InkCanvasView(context: Context) : View(context) {
             MotionEvent.ACTION_MOVE -> {
                 if (hypot(event.x - gestureDownX, event.y - gestureDownY) > 18f) {
                     gestureMovedSignificantly = true
+                }
+
+                // If stylus is active, ONLY track the stylus pointer and ignore any resting palm completely
+                if (activePointerIsStylus) {
+                    lastStylusActivityMs = System.currentTimeMillis()
+                    val idx = event.findPointerIndex(activePointerId)
+                    if (idx < 0) return true
+                    if (isPanning) {
+                        val dx = event.getX(idx) - lastPanX
+                        val dy = event.getY(idx) - lastPanY
+                        offsetX += dx
+                        offsetY += dy
+                        lastPanX = event.getX(idx)
+                        lastPanY = event.getY(idx)
+                        clampViewport()
+                        notifyVisiblePages()
+                        invalidate()
+                        return true
+                    }
+                    continueToolAction(event, idx)
+                    return true
                 }
 
                 if (isDraggingRuler) {
@@ -1254,6 +1384,10 @@ class InkCanvasView(context: Context) : View(context) {
                 }
 
                 if (isPinching && pointerCount >= 2) {
+                    if (toolConfig.palmRejection && isStylusRecentlyActive()) {
+                        isPinching = false
+                        return true
+                    }
                     val newDist = spacing(event)
                     val midX = (event.getX(0) + event.getX(1)) * 0.5f
                     val midY = (event.getY(0) + event.getY(1)) * 0.5f
@@ -1282,13 +1416,30 @@ class InkCanvasView(context: Context) : View(context) {
                 if (idx < 0) return true
 
                 if (isPanning) {
+                    if (toolConfig.palmRejection && (isStylusRecentlyActive() || isPalmContact(event, idx))) {
+                        isPanning = false
+                        panSlopPassed = false
+                        activePointerId = MotionEvent.INVALID_POINTER_ID
+                        return true
+                    }
+                    val curX = event.getX(idx)
+                    val curY = event.getY(idx)
+                    if (!panSlopPassed) {
+                        val slopPx = 12f * resources.displayMetrics.density
+                        if (hypot(curX - gestureDownX, curY - gestureDownY) < slopPx) {
+                            return true
+                        }
+                        panSlopPassed = true
+                        lastPanX = curX
+                        lastPanY = curY
+                    }
                     velocityTracker?.addMovement(event)
-                    val dx = event.getX(idx) - lastPanX
-                    val dy = event.getY(idx) - lastPanY
+                    val dx = curX - lastPanX
+                    val dy = curY - lastPanY
                     offsetX += dx
                     offsetY += dy
-                    lastPanX = event.getX(idx)
-                    lastPanY = event.getY(idx)
+                    lastPanX = curX
+                    lastPanY = curY
                     clampViewport()
                     notifyVisiblePages()
                     invalidate()
@@ -1300,6 +1451,17 @@ class InkCanvasView(context: Context) : View(context) {
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
+                val upId = event.getPointerId(event.actionIndex)
+                // If the stylus lifted while the user's palm is still resting on the glass, commit the stroke immediately!
+                if (upId == activePointerId && activePointerIsStylus) {
+                    lastStylusActivityMs = System.currentTimeMillis()
+                    finishToolAction()
+                    activePointerIsStylus = false
+                    tempStylusTool = null
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    isPanning = false
+                    return true
+                }
                 if (pointerCount <= 2) {
                     isPinching = false
                     isRotatingRuler = false
@@ -1309,6 +1471,9 @@ class InkCanvasView(context: Context) : View(context) {
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (activePointerIsStylus) {
+                    lastStylusActivityMs = System.currentTimeMillis()
+                }
                 if (isDraggingRuler) {
                     isDraggingRuler = false
                     isRotatingRuler = false
@@ -1317,7 +1482,7 @@ class InkCanvasView(context: Context) : View(context) {
                 }
 
                 val elapsed = System.currentTimeMillis() - gestureStartTime
-                if (actionMasked == MotionEvent.ACTION_UP && !gestureMovedSignificantly && elapsed < 320L) {
+                if (actionMasked == MotionEvent.ACTION_UP && !gestureMovedSignificantly && elapsed < 320L && !activePointerIsStylus) {
                     when (maxPointerCountInGesture) {
                         1 -> if (isPanning) {
                             val wx = (event.x - offsetX) / scaleFactor
@@ -1333,12 +1498,12 @@ class InkCanvasView(context: Context) : View(context) {
                                 if (hitObj != null) onObjectTapped?.invoke(pIdx, hitObj)
                             }
                         }
-                        2 -> onTwoFingerTapUndo?.invoke()
-                        3 -> onThreeFingerTapRedo?.invoke()
+                        2 -> if (!isStylusRecentlyActive()) onTwoFingerTapUndo?.invoke()
+                        3 -> if (!isStylusRecentlyActive()) onThreeFingerTapRedo?.invoke()
                     }
                 }
 
-                if (isPanning && actionMasked == MotionEvent.ACTION_UP) {
+                if (isPanning && panSlopPassed && actionMasked == MotionEvent.ACTION_UP) {
                     velocityTracker?.let { vt ->
                         vt.addMovement(event)
                         vt.computeCurrentVelocity(1000, 9000f)
@@ -1370,6 +1535,8 @@ class InkCanvasView(context: Context) : View(context) {
                 finishToolAction()
                 isPanning = false
                 isPinching = false
+                panSlopPassed = false
+                activePointerIsStylus = false
                 tempStylusTool = null
                 activePointerId = MotionEvent.INVALID_POINTER_ID
                 return true
