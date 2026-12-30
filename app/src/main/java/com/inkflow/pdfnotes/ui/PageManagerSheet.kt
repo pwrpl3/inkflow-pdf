@@ -121,11 +121,11 @@ fun PageManagerOverlay(
             listOf(false to "All Pages", true to "★ Bookmarks (${pages.count { it.bookmarked }})").forEach { (isBm, label) ->
                 val selected = bookmarksOnly == isBm
                 Surface(
-                    shape = RoundedCornerShape(999.dp),
+                    shape = RoundedCornerShape(9.dp),
                     color = if (selected) accent.copy(alpha = 0.16f) else cardBg,
                     modifier = Modifier
-                        .border(1.dp, if (selected) accent else borderColor, RoundedCornerShape(999.dp))
-                        .clip(RoundedCornerShape(999.dp))
+                        .border(1.dp, if (selected) accent else borderColor, RoundedCornerShape(9.dp))
+                        .clip(RoundedCornerShape(9.dp))
                         .clickable { bookmarksOnly = isBm }
                 ) {
                     Text(

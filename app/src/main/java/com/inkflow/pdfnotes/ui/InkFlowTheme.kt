@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.dp
 
 /**
  * Cohesive InkFlow visual palette inspired by physical stationery, warm paper, and anodized graphite.
@@ -183,3 +184,37 @@ fun Modifier.bounceClick(
             onClick = onClick
         )
 }
+
+object InkFlowIcons {
+    /**
+     * Classic tilted rubber eraser icon with filled upper sleeve, outlined tip, and surface line.
+     */
+    val Eraser: androidx.compose.ui.graphics.vector.ImageVector by lazy {
+        androidx.compose.ui.graphics.vector.ImageVector.Builder(
+            name = "Eraser",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            // Filled upper half (eraser sleeve)
+            addPath(
+                pathData = androidx.compose.ui.graphics.vector.PathParser()
+                    .parsePathString("M 13.8 2.8 L 20.2 9.2 L 14.2 15.2 L 7.8 8.8 Z")
+                    .toNodes(),
+                fill = androidx.compose.ui.graphics.SolidColor(Color.Black)
+            )
+            // Full tilted eraser outline + bottom wipe line
+            addPath(
+                pathData = androidx.compose.ui.graphics.vector.PathParser()
+                    .parsePathString("M 13.8 2.8 L 20.2 9.2 L 9.2 20.2 L 2.8 13.8 Z M 9.2 20.2 L 20.8 20.2")
+                    .toNodes(),
+                stroke = androidx.compose.ui.graphics.SolidColor(Color.Black),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round,
+                strokeLineJoin = androidx.compose.ui.graphics.StrokeJoin.Round
+            )
+        }.build()
+    }
+}
+

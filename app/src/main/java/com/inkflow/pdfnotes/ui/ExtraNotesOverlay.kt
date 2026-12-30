@@ -308,7 +308,7 @@ fun ExtraNotesOverlay(
                     ToolType.FOUNTAIN to Icons.Rounded.Create,
                     ToolType.PENCIL to Icons.Rounded.Brush,
                     ToolType.HIGHLIGHTER to Icons.Rounded.BorderColor,
-                    ToolType.ERASER to Icons.Rounded.AutoFixHigh,
+                    ToolType.ERASER to InkFlowIcons.Eraser,
                     ToolType.PAN to Icons.Rounded.PanTool
                 ).forEach { (type, icon) ->
                     val selected = toolConfig.activeTool == type

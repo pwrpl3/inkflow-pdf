@@ -290,8 +290,8 @@ fun LibraryScreen(
                 }
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .border(1.dp, palette.borderStrong, RoundedCornerShape(999.dp))
+                        .clip(RoundedCornerShape(9.dp))
+                        .border(1.dp, palette.borderStrong, RoundedCornerShape(9.dp))
                         .bounceClick { createFolderOpen = true }
                         .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
@@ -459,13 +459,13 @@ fun LibraryScreen(
                 }
             }
 
-            // Primary + Circle FAB
+            // Primary + FAB
             Surface(
-                shape = CircleShape,
+                shape = RoundedCornerShape(14.dp),
                 color = if (darkMode) palette.accent else palette.textPrimary,
                 shadowElevation = 10.dp,
                 modifier = Modifier
-                    .size(58.dp)
+                    .size(56.dp)
                     .bounceClick(pressedScale = 0.90f) { fabExpanded = !fabExpanded }
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -642,9 +642,9 @@ private fun HeaderIconCircle(
     Box(
         modifier = Modifier
             .size(38.dp)
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(10.dp))
             .background(bg)
-            .border(1.dp, if (active) palette.accent.copy(alpha = 0.35f) else palette.border, CircleShape)
+            .border(1.dp, if (active) palette.accent.copy(alpha = 0.35f) else palette.border, RoundedCornerShape(10.dp))
             .bounceClick(pressedScale = 0.90f, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -662,17 +662,17 @@ private fun SpeedDialActionPill(
 ) {
     val palette = LocalInkFlowPalette.current
     Surface(
-        shape = RoundedCornerShape(999.dp),
+        shape = RoundedCornerShape(11.dp),
         color = palette.surfaceElevated,
         shadowElevation = 8.dp,
         modifier = Modifier
-            .border(1.dp, palette.border, RoundedCornerShape(999.dp))
+            .border(1.dp, palette.border, RoundedCornerShape(11.dp))
             .bounceClick(pressedScale = 0.94f, onClick = onClick)
     ) {
         Row(
-            modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+            modifier = Modifier.padding(start = 14.dp, end = 7.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(11.dp)
         ) {
             Text(
                 text = label,
@@ -682,8 +682,8 @@ private fun SpeedDialActionPill(
             )
             Box(
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(8.dp))
                     .background(iconBg),
                 contentAlignment = Alignment.Center
             ) {
@@ -719,11 +719,11 @@ private fun FilterChipPill(
 
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
+            .clip(RoundedCornerShape(9.dp))
             .background(bg)
-            .border(1.dp, borderColor, RoundedCornerShape(999.dp))
+            .border(1.dp, borderColor, RoundedCornerShape(9.dp))
             .bounceClick(pressedScale = 0.94f, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 7.dp)
+            .padding(horizontal = 13.dp, vertical = 7.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -845,7 +845,7 @@ private fun DocumentPreviewCard(
                 Box(
                     modifier = Modifier
                         .size(24.dp)
-                        .clip(CircleShape)
+                        .clip(RoundedCornerShape(7.dp))
                         .background(palette.warmAccent),
                     contentAlignment = Alignment.Center
                 ) {

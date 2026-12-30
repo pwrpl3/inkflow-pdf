@@ -145,6 +145,7 @@ import com.inkflow.pdfnotes.storage.AppSettings
 import com.inkflow.pdfnotes.storage.DocumentRepository
 import com.inkflow.pdfnotes.storage.SettingsStore
 import com.inkflow.pdfnotes.ui.ExtraNotesOverlay
+import com.inkflow.pdfnotes.ui.InkFlowIcons
 import com.inkflow.pdfnotes.ui.InkFlowMotion
 import com.inkflow.pdfnotes.ui.InkFlowTheme
 import com.inkflow.pdfnotes.ui.LibraryScreen
@@ -1069,11 +1070,11 @@ private fun DocumentEditorScreen(
             ) {
                 // Left: Back, Title, Share, Export
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = surfaceColor,
                     modifier = Modifier
-                        .shadow(8.dp, RoundedCornerShape(16.dp))
-                        .border(1.dp, borderColor, RoundedCornerShape(16.dp))
+                        .shadow(8.dp, RoundedCornerShape(12.dp))
+                        .border(1.dp, borderColor, RoundedCornerShape(12.dp))
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)) {
                         IconButton(onClick = { persistAndExit() }, modifier = Modifier.size(34.dp)) {
@@ -1103,11 +1104,11 @@ private fun DocumentEditorScreen(
 
                 // Right: Undo/Redo, Bookmark Star, Ruler, Insert (Page/Text/Sticky/Image), PDF Filter, Layout, Pages
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = surfaceColor,
                     modifier = Modifier
-                        .shadow(8.dp, RoundedCornerShape(16.dp))
-                        .border(1.dp, borderColor, RoundedCornerShape(16.dp))
+                        .shadow(8.dp, RoundedCornerShape(12.dp))
+                        .border(1.dp, borderColor, RoundedCornerShape(12.dp))
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)) {
                         IconButton(onClick = { undo() }, enabled = canUndo, modifier = Modifier.size(32.dp)) {
@@ -1288,14 +1289,14 @@ private fun DocumentEditorScreen(
 
         // Live Page Pill (tap to open Page Manager & Bookmarks)
         Surface(
-            shape = RoundedCornerShape(999.dp),
+            shape = RoundedCornerShape(9.dp),
             color = surfaceColor,
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .statusBarsPadding()
                 .padding(top = 62.dp, end = 12.dp)
-                .border(1.dp, borderColor, RoundedCornerShape(999.dp))
-                .clip(RoundedCornerShape(999.dp))
+                .border(1.dp, borderColor, RoundedCornerShape(9.dp))
+                .clip(RoundedCornerShape(9.dp))
                 .clickable { pageManagerOpen = true }
         ) {
             Text(
@@ -1310,13 +1311,13 @@ private fun DocumentEditorScreen(
         // Right-Edge Per-Page EXTRA NOTES Floating Tab (attached to current Page X!)
         val extCount = currentPageEntry?.extraNotePageCount ?: 0
         Surface(
-            shape = RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp),
+            shape = RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp),
             color = if (extCount > 0) accentColor else surfaceColor,
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .shadow(10.dp, RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp))
-                .border(1.dp, if (extCount > 0) accentColor else borderColor, RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp))
-                .clip(RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp))
+                .shadow(10.dp, RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp))
+                .border(1.dp, if (extCount > 0) accentColor else borderColor, RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp))
+                .clip(RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp))
                 .clickable { extraNotesPageIndex = visiblePageIndex }
         ) {
             Column(
@@ -1350,11 +1351,11 @@ private fun DocumentEditorScreen(
                 .padding(top = 62.dp, start = 12.dp)
         ) {
             Surface(
-                shape = RoundedCornerShape(999.dp),
+                shape = RoundedCornerShape(9.dp),
                 color = surfaceColor,
                 modifier = Modifier
-                    .shadow(8.dp, RoundedCornerShape(999.dp))
-                    .border(1.dp, borderColor, RoundedCornerShape(999.dp))
+                    .shadow(8.dp, RoundedCornerShape(9.dp))
+                    .border(1.dp, borderColor, RoundedCornerShape(9.dp))
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -1449,14 +1450,14 @@ private fun DocumentEditorScreen(
             ) { collapsed ->
                 if (collapsed) {
                     Surface(
-                        shape = CircleShape,
+                        shape = RoundedCornerShape(12.dp),
                         color = surfaceColor,
                         modifier = Modifier
-                            .shadow(12.dp, CircleShape)
-                            .border(1.dp, borderColor, CircleShape)
+                            .shadow(12.dp, RoundedCornerShape(12.dp))
+                            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
                             .bounceClick(pressedScale = 0.90f) { toolbarCollapsed = false }
                     ) {
-                        Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                        Box(modifier = Modifier.size(46.dp), contentAlignment = Alignment.Center) {
                             Icon(Icons.Rounded.Create, contentDescription = "Expand Toolbar", tint = accentColor, modifier = Modifier.size(20.dp))
                         }
                     }
@@ -1465,9 +1466,9 @@ private fun DocumentEditorScreen(
 
                     val presetsBar: @Composable () -> Unit = {
                         Surface(
-                            shape = RoundedCornerShape(999.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = surfaceColor,
-                            modifier = Modifier.shadow(10.dp, RoundedCornerShape(999.dp)).border(1.dp, borderColor, RoundedCornerShape(999.dp))
+                            modifier = Modifier.shadow(10.dp, RoundedCornerShape(12.dp)).border(1.dp, borderColor, RoundedCornerShape(12.dp))
                         ) {
                             val content: @Composable () -> Unit = {
                                 penPresets.forEach { preset ->
@@ -1484,12 +1485,12 @@ private fun DocumentEditorScreen(
                                         modifier = Modifier
                                             .size(26.dp)
                                             .graphicsLayer { scaleX = presetScale; scaleY = presetScale }
-                                            .clip(CircleShape)
+                                            .clip(RoundedCornerShape(7.dp))
                                             .background(
                                                 Color(resolveInkColor(preset.colorArgb, darkMode && !docMeta.isPdf))
                                                     .copy(alpha = if (preset.brush == BrushType.HIGHLIGHTER) 0.55f else 1f)
                                             )
-                                            .border(if (isMatch) 2.5.dp else 1.dp, if (isMatch) accentColor else borderColor, CircleShape)
+                                            .border(if (isMatch) 2.5.dp else 1.dp, if (isMatch) accentColor else borderColor, RoundedCornerShape(7.dp))
                                             .bounceClick(pressedScale = 0.86f) {
                                                 val tool = ToolType.valueOf(preset.brush.name)
                                                 lastPenTool = tool
@@ -1504,8 +1505,8 @@ private fun DocumentEditorScreen(
                                 Box(
                                     modifier = Modifier
                                         .size(26.dp)
-                                        .clip(CircleShape)
-                                        .border(1.dp, borderColor, CircleShape)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .border(1.dp, borderColor, RoundedCornerShape(7.dp))
                                         .bounceClick(pressedScale = 0.88f) {
                                             val brush = when (toolConfig.activeTool) {
                                                 ToolType.BALLPOINT -> BrushType.BALLPOINT
@@ -1529,7 +1530,7 @@ private fun DocumentEditorScreen(
                             if (isVertical) {
                                 Column(modifier = Modifier.padding(5.dp), verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) { content() }
                             } else {
-                                Row(modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) { content() }
+                                Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) { content() }
                             }
                         }
                     }
@@ -1540,7 +1541,7 @@ private fun DocumentEditorScreen(
                             Triple(ToolType.FOUNTAIN, Icons.Rounded.Create, "Fountain"),
                             Triple(ToolType.PENCIL, Icons.Rounded.Brush, "Pencil"),
                             Triple(ToolType.HIGHLIGHTER, Icons.Rounded.BorderColor, "Highlighter"),
-                            Triple(ToolType.ERASER, Icons.Rounded.AutoFixHigh, "Eraser"),
+                            Triple(ToolType.ERASER, InkFlowIcons.Eraser, "Eraser"),
                             Triple(ToolType.LASSO, Icons.Rounded.Gesture, "Lasso"),
                             Triple(ToolType.PAN, Icons.Rounded.PanTool, "Pan")
                         )
@@ -1574,7 +1575,7 @@ private fun DocumentEditorScreen(
                                     modifier = Modifier
                                         .size(37.dp)
                                         .graphicsLayer { scaleX = itemScale; scaleY = itemScale }
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(RoundedCornerShape(9.dp))
                                         .background(itemBg)
                                         .bounceClick(pressedScale = 0.88f) {
                                             if (toolConfig.activeTool == type && type != ToolType.PAN && type != ToolType.LASSO) {
@@ -1618,9 +1619,9 @@ private fun DocumentEditorScreen(
                         }
 
                         Surface(
-                            shape = RoundedCornerShape(20.dp),
+                            shape = RoundedCornerShape(13.dp),
                             color = surfaceColor,
-                            modifier = Modifier.shadow(14.dp, RoundedCornerShape(20.dp)).border(1.dp, borderColor, RoundedCornerShape(20.dp))
+                            modifier = Modifier.shadow(14.dp, RoundedCornerShape(13.dp)).border(1.dp, borderColor, RoundedCornerShape(13.dp))
                         ) {
                             if (isVertical) {
                                 Column(modifier = Modifier.padding(5.dp), verticalArrangement = Arrangement.spacedBy(2.dp), horizontalAlignment = Alignment.CenterHorizontally) { renderItems() }
